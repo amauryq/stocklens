@@ -26,7 +26,7 @@ A 100% free, transparent quantitative screening pipeline that evaluates US equit
 ## Execution Workflows
 
 ### Mode 1 — Autonomous US Scan (No Excel Required · Recommended)
-Reads `.env` (`MIN_MARKET_CAP`, `FREE_SCREENER_KEEP_BUCKETS=Deep Dive,Watchlist`, `PREFILTER_MIN_ROE`, `PREFILTER_MIN_ROTC`), pre-filters primary US exchanges via `yf.screen`, fetches SEC EDGAR + `yfinance` (disk-cached in `./cache/`), scores with the canonical engine, and writes a clean Markdown report to `./outputs/Report_Free_Screener_<YYYY-MM-DD_HH-MM-SS>.md`:
+Reads `.env` (`MIN_MARKET_CAP`, `FREE_SCREENER_KEEP_BUCKETS=Deep Dive,Watchlist`, `PREFILTER_MIN_ROE`, `PREFILTER_MIN_ROTC`), pre-filters primary US exchanges via `yf.screen`, fetches SEC EDGAR + `yfinance` (disk-cached in `./cache/`), scores with the canonical engine, and writes both an interactive HTML report and a clean Markdown report to `./outputs/Report_Free_Screener_<YYYY-MM-DD_HH-MM-SS>.{html,md}`:
 
 ```bash
 uv run --no-sync python pipelines/free_screener/run_free_screener.py

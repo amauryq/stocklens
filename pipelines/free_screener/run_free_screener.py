@@ -8,7 +8,8 @@ Default mode (ZERO arguments and ZERO Excel files required):
   3) Fetches & computes all 25 canonical metrics via SEC EDGAR XBRL + yfinance (disk-cached)
   4) Evaluates with the untouched canonical AAI 3-tribunal engine and keeps only
      configured buckets (default: Deep Dive + Watchlist)
-  5) Generates a clean timestamped Markdown report in ./outputs/Report_Free_Screener_<ts>.md
+  5) Generates interactive HTML and clean Markdown reports in
+     ./outputs/Report_Free_Screener_<ts>.html and .md
 
 Optional modes:
   --save-xlsx          Also save an AAI-compatible .xlsx export in ./data/
@@ -35,6 +36,7 @@ sys.path.insert(0, str(MOTOR_DIR))
 import motor_screening as ms  # noqa: E402
 from config import load_config  # noqa: E402
 from exporter import CANONICAL_HEADERS, export_aai_workbook  # noqa: E402
+from html_report import generate_html_report  # noqa: E402
 from markdown_report import generate_markdown_report  # noqa: E402
 from market_data import MarketDataClient  # noqa: E402
 from metrics import compute_company_metrics  # noqa: E402
@@ -169,12 +171,20 @@ def main():
     def _process_one(item: tuple[str, str, str]) -> tuple[dict[str, Any] | None, bool, str | None]:
         tk, nm, ft = item
         try:
+            cik_hit = edgar.get_cik(tk)
+            cik = cik_hit[0] if cik_hit else None
             facts = edgar.get_company_facts(tk, force_refresh=args.force_refresh)
             edgar_ann = extract_edgar_annuals(facts)
             edgar_ltm = extract_edgar_ltm_pair(facts)
             yf_data = market.fetch_ticker(tk, force_refresh=args.force_refresh)
             row = compute_company_metrics(
-                tk, edgar_ann, yf_data, fallback_name=nm, fallback_full_ticker=ft, edgar_ltm_pair=edgar_ltm
+                tk,
+                edgar_ann,
+                yf_data,
+                fallback_name=nm,
+                fallback_full_ticker=ft,
+                edgar_ltm_pair=edgar_ltm,
+                cik=cik,
             )
             return row, (facts is not None), None
         except Exception as exc:
@@ -243,6 +253,19 @@ def main():
         errors=errors,
     )
     print(f"Markdown report generated: {md_path}", flush=True)
+
+    html_path = Path(args.outdir) / f"Report_Free_Screener_{ts}.html"
+    generate_html_report(
+        evaluated=evaluated,
+        outpath=html_path,
+        timestamp=ts,
+        mode_label=mode_label,
+        keep_buckets=keep_buckets,
+        cloud_stats=cloud_stats,
+        edgar_hits=edgar_hits,
+        errors=errors,
+    )
+    print(f"HTML report generated:     {html_path}", flush=True)
 
     need_xlsx = args.save_xlsx or args.with_aai_outputs or (args.from_benchmark is not None)
     if need_xlsx:

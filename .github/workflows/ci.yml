@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  lint-and-syntax:
+    name: lint-and-syntax
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python and sync dependencies
+        run: uv sync --frozen
+
+      - name: Compile-check all Python modules
+        run: |
+          uv run --no-sync python -m py_compile \
+            pipelines/free_screener/*.py \
+            .agents/skills/aai-screening-acciones/scripts/*.py \
+            scripts/market-fetch.py
+
+      - name: Verify canonical AAI motor imports cleanly
+        run: |
+          uv run --no-sync python -c "
+          import sys
+          sys.path.insert(0, '.agents/skills/aai-screening-acciones/scripts')
+          import motor_screening
+          assert hasattr(motor_screening, 'evaluate')
+          print('Canonical AAI motor verified.')
+          "

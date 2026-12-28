@@ -3,7 +3,7 @@
 Quantitative stock screening, fundamental analysis, and transparent valuation workspace built around a 3-tribunal methodology (**Quality → Financial Health → Valuation**).
 
 StockLens supports **two data workflows** evaluated through the same canonical scoring engine:
-1. **Free Autonomous Screener (Recommended — no subscription required):** Pre-filters primary US exchanges via `yfinance`, pulls multi-year SEC EDGAR XBRL filings (`10-K` / `10-Q`), computes all 25 metrics (including transparent Fair Value & Health models), and generates a clean, diffable **Markdown report** focused on **Deep Dive** and **Watchlist** companies.
+1. **Free Autonomous Screener (Recommended — no subscription required):** Pre-filters primary US exchanges via `yfinance`, pulls multi-year SEC EDGAR XBRL filings (`10-K` / `10-Q`), computes all 25 metrics (including transparent Fair Value & Health models), and generates both a self-contained **interactive HTML report** (inline expandable 3-tribunal breakdowns, sortable tables, search filter) and a diffable **Markdown report** focused on **Deep Dive** and **Watchlist** companies.
 2. **InvestingPro Screener Adapter:** Accepts either an InvestingPro `.xlsx` export or a direct Google Sheets link, running the canonical Aprende a Invertir (AAI) engine to produce timestamped Excel and interactive HTML outputs.
 
 ## Project Structure
@@ -22,6 +22,7 @@ stocklens/
 │       ├── sec_edgar.py              # SEC EDGAR XBRL client (split-adjusted + LTM 10-Q/10-K)
 │       ├── market_data.py            # yfinance market data & LTM fallback with disk cache
 │       ├── metrics.py                # 25 indicators + transparent Fair Value & Health models
+│       ├── html_report.py            # Self-contained interactive HTML report (inline expand + sort)
 │       ├── markdown_report.py        # Compact Markdown report generator (Deep Dive + Watchlist)
 │       ├── exporter.py               # Optional AAI-compatible .xlsx exporter
 │       ├── compare_benchmark.py      # Side-by-side accuracy comparator vs InvestingPro
@@ -58,7 +59,7 @@ cp .env.example .env   # Adjust MIN_MARKET_CAP and FREE_SCREENER_KEEP_BUCKETS as
 ## Usage
 
 ### 1. Autonomous Free Screener (No Excel / No Subscription)
-Reads `.env` (`MIN_MARKET_CAP`, `FREE_SCREENER_KEEP_BUCKETS=Deep Dive,Watchlist`), pre-filters primary US exchanges, computes all 25 indicators via SEC EDGAR + `yfinance`, and writes a clean timestamped Markdown report to `outputs/Report_Free_Screener_<YYYY-MM-DD_HH-MM-SS>.md`:
+Reads `.env` (`MIN_MARKET_CAP`, `FREE_SCREENER_KEEP_BUCKETS=Deep Dive,Watchlist`), pre-filters primary US exchanges, computes all 25 indicators via SEC EDGAR + `yfinance`, and writes both an interactive HTML report and a Markdown report to `outputs/Report_Free_Screener_<YYYY-MM-DD_HH-MM-SS>.{html,md}`:
 
 ```bash
 uv run python pipelines/free_screener/run_free_screener.py

@@ -3,9 +3,10 @@
 Clean, readable Markdown report generator for StockLens Free Screener (SEC EDGAR + yfinance).
 
 Designed to render cleanly in narrow Markdown previews (VS Code, Cursor, Obsidian, GitHub):
-  - Compact executive tables (max 8 short columns, no awkward word-splitting).
-  - Expandable <details> cards per Deep Dive company showing all 3 tribunals
-    (Quality, Financial Health, Price + transparent DCF / EV-EBIT / P-E breakdown).
+  - Compact executive tables with full company names and internal #ticker jump links.
+  - Per-company 3-tribunal detail sections (Deep Dive & Watchlist) with all 25 metrics,
+    transparent DCF / EV-EBIT / P-E breakdown, Yahoo Finance + SEC EDGAR CIK links,
+    and quick back-to-table links.
 """
 from collections import Counter
 from pathlib import Path
@@ -75,14 +76,92 @@ def _fmt_fv_breakdown(bd: dict[str, float | None] | None) -> str:
     return " · ".join(parts)
 
 
-def _ticker_link(ticker: str) -> str:
-    yf_sym = ticker.replace(".", "-")
-    return f"[**{ticker}**](https://finance.yahoo.com/quote/{yf_sym})"
+def _anchor_id(ticker: str) -> str:
+    return "".join(ch for ch in ticker.lower() if ch.isalnum() or ch == "-")
 
 
-def _clean_name(name: str, max_len: int = 26) -> str:
-    clean = str(name or "").replace("|", "/").strip()
-    return (clean[: max_len - 1] + "…") if len(clean) > max_len else clean
+def _ticker_anchor_link(ticker: str) -> str:
+    return f"[**{ticker}**](#{_anchor_id(ticker)})"
+
+
+def _edgar_url(row: dict[str, Any]) -> str | None:
+    cik = row.get("_cik")
+    if cik:
+        return f"https://www.sec.gov/edgar/browse/?CIK={cik}"
+    return None
+
+
+def _clean_name(name: str) -> str:
+    return str(name or "").replace("|", "/").strip()
+
+
+def _company_detail_lines(
+    idx: int,
+    row: dict[str, Any],
+    ev: dict[str, Any],
+    back_label: str,
+    back_anchor: str,
+) -> list[str]:
+    """Builds a full 3-tribunal Markdown section for one company, reachable via #ticker."""
+    tk = str(row.get("Ticker") or "")
+    nm = _clean_name(row.get("Name") or tk)
+    al = _translate_alerts(row, ev)
+    up_s = _fmt_pct(ev.get("upside"), signed=True)
+    pio = int(row["Piotroski Score"]) if row.get("Piotroski Score") is not None else "N/A"
+    pr_lbl = PRICE_EN.get(ev["precio"], ev["precio"])
+    hl_lbl = HEALTH_EN.get(ev["salud"], ev["salud"])
+    q_lbl = QUALITY_EN.get(ev["cal"], ev["cal"])
+    lenses = ", ".join(LENS_EN.get(x, x) for x in ev["L"])
+    al_badge = f" · ⚠️ {al}" if al != "—" else ""
+
+    edgar_url = _edgar_url(row)
+    links = [f"[Yahoo Finance](https://finance.yahoo.com/quote/{tk.replace('.', '-')})"]
+    if edgar_url:
+        links.append(f"[SEC EDGAR (CIK {row['_cik']})]({edgar_url})")
+    links.append(f"[↑ {back_label}](#{back_anchor})")
+
+    out = [
+        f"#### {tk}",
+        "",
+        f"**#{idx} · {nm}** · Score **{ev['punt']}/10** · {pr_lbl} (`{up_s}`) · Health **{hl_lbl}**{al_badge}",
+        "",
+        (
+            f"- **Price & Valuation ({pr_lbl}):** "
+            f"Price `{_fmt_price(row.get('Price, Current'))}` · "
+            f"Fair Value `{_fmt_price(row.get('Fair Value'))}` (`{up_s}`) · "
+            f"Analyst Target `{_fmt_price(row.get('_analyst_target'))}` ({row.get('Fair Value Label (Analyst Targets)') or 'N/A'}) · "
+            f"EV/EBIT `{_fmt_num(row.get('EV / EBIT'), 1)}x` · "
+            f"FCF Yield `{_fmt_pct(row.get('Free Cash Flow Yield'))}` · "
+            f"P/E `{_fmt_num(row.get('P/E Ratio'), 1)}x` · "
+            f"PEG Fwd `{_fmt_num(row.get('PEG Ratio Fwd'), 2)}`"
+        ),
+        f"- **Fair Value Model Breakdown:** {_fmt_fv_breakdown(row.get('_fv_breakdown'))}",
+        (
+            f"- **Quality ({q_lbl} · Greenblatt/MSCI/AQR: {lenses}):** "
+            f"ROIC `{_fmt_pct(row.get('Return on Invested Capital'))}` (5y `{_fmt_pct(row.get('Avg Return on Invested Capital (5y)'))}`) · "
+            f"ROE `{_fmt_pct(row.get('Return on Equity'))}` · "
+            f"Gross Margin `{_fmt_pct(row.get('Gross Profit Margin'))}` · "
+            f"Rev CAGR 5y `{_fmt_pct(row.get('Revenue CAGR (5y)'))}` · "
+            f"Avg EPS Growth 5y `{_fmt_pct(row.get('Avg EPS Growth (5y)'))}` · "
+            f"FCF/NI `{_fmt_num(row.get('FCF / Net Income'), 2)}` · "
+            f"Buyback `{_fmt_pct(row.get('Buyback Yield'))}`"
+        ),
+        (
+            f"- **Financial Health ({hl_lbl}):** "
+            f"Piotroski `{pio}/9` · "
+            f"Altman Z `{_fmt_num(row.get('Altman Z-Score'), 2)}` · "
+            f"Beneish M `{_fmt_num(row.get('Beneish M-Score'), 2)}` · "
+            f"Debt/Cap `{_fmt_pct(row.get('Total Debt / Total Capital'))}` · "
+            f"Beta 5y `{_fmt_num(row.get('Beta (5 Year)'), 2)}` · "
+            f"Health Label `{row.get('Overall Health Label') or 'N/A'}` · "
+            f"MCap `{_fmt_mcap_b(row.get('Market Cap (Adjusted)'))}`"
+        ),
+    ]
+    if al != "—":
+        out.append(f"- **Alerts:** {al}")
+    out.append(f"- **Links:** {' · '.join(links)}")
+    out.append("")
+    return out
 
 
 def _translate_alerts(row: dict[str, Any], ev: dict[str, Any]) -> str:
@@ -168,11 +247,14 @@ def generate_markdown_report(
     )
     lines.append("")
 
-    # ── Deep Dive (compact 8-column table + expandable cards) ──
+    # ── Deep Dive (compact table linking directly to per-company detail sections) ──
     if "Deep Dive" in keep_buckets:
-        lines.append(f"## 🔬 Deep Dive ({len(dd_items)} companies)")
+        lines.append("## Deep Dive")
         lines.append("")
-        lines.append("*Excellent business quality (3/3 lenses) + solid financial health + attractive valuation. Click any company card below for full 3-tribunal details.*")
+        lines.append(
+            f"**{len(dd_items)} companies** — *Excellent business quality (3/3 lenses) + solid financial health + "
+            "attractive valuation. Click any ticker to jump to its full calculated metrics and source links.*"
+        )
         lines.append("")
         if dd_items:
             lines.append("| # | Ticker | Company | Score | Price | Fair Value | Upside | Health |")
@@ -182,89 +264,49 @@ def generate_markdown_report(
                 nm = _clean_name(row.get("Name", ""))
                 hlth = HEALTH_EN.get(ev["salud"], ev["salud"])
                 lines.append(
-                    f"| {idx} | {_ticker_link(tk)} | {nm} | **{ev['punt']}/10** | "
+                    f"| {idx} | {_ticker_anchor_link(tk)} | {nm} | **{ev['punt']}/10** | "
                     f"{_fmt_price(row.get('Price, Current'))} | {_fmt_price(row.get('Fair Value'))} | "
                     f"**{_fmt_pct(ev.get('upside'), signed=True)}** | {hlth} |"
                 )
             lines.append("")
-            lines.append("### Deep Dive Breakdown")
+            lines.append("### Deep Dive — Company Details")
             lines.append("")
             for idx, (row, ev) in enumerate(dd_items, start=1):
-                tk = str(row.get("Ticker") or "")
-                nm = str(row.get("Name") or tk).strip()
-                al = _translate_alerts(row, ev)
-                up_s = _fmt_pct(ev.get("upside"), signed=True)
-                pio = int(row["Piotroski Score"]) if row.get("Piotroski Score") is not None else "N/A"
-                pr_lbl = PRICE_EN.get(ev["precio"], ev["precio"])
-                hl_lbl = HEALTH_EN.get(ev["salud"], ev["salud"])
-                q_lbl = QUALITY_EN.get(ev["cal"], ev["cal"])
-                lenses = ", ".join(LENS_EN.get(x, x) for x in ev["L"])
-                al_badge = f" · ⚠️ {al}" if al != "—" else ""
-                lines.append(
-                    f"<details>\n"
-                    f"<summary><strong>{idx}. {tk}</strong> — {nm} · <strong>{ev['punt']}/10</strong> · "
-                    f"{pr_lbl} ({up_s}) · Health {hl_lbl}{al_badge}</summary>\n"
-                )
-                lines.append(
-                    f"- **Price & Valuation ({pr_lbl}):** "
-                    f"Price `{_fmt_price(row.get('Price, Current'))}` · "
-                    f"Fair Value `{_fmt_price(row.get('Fair Value'))}` (`{up_s}`) · "
-                    f"Analyst Target `{_fmt_price(row.get('_analyst_target'))}` ({row.get('Fair Value Label (Analyst Targets)') or 'N/A'}) · "
-                    f"EV/EBIT `{_fmt_num(row.get('EV / EBIT'), 1)}x` · "
-                    f"FCF Yield `{_fmt_pct(row.get('Free Cash Flow Yield'))}` · "
-                    f"P/E `{_fmt_num(row.get('P/E Ratio'), 1)}x`"
-                )
-                lines.append(f"- **Fair Value Model Breakdown:** {_fmt_fv_breakdown(row.get('_fv_breakdown'))}")
-                lines.append(
-                    f"- **Quality ({q_lbl} · Greenblatt/MSCI/AQR: {lenses}):** "
-                    f"ROIC `{_fmt_pct(row.get('Return on Invested Capital'))}` (5y `{_fmt_pct(row.get('Avg Return on Invested Capital (5y)'))}`) · "
-                    f"ROE `{_fmt_pct(row.get('Return on Equity'))}` · "
-                    f"Gross Margin `{_fmt_pct(row.get('Gross Profit Margin'))}` · "
-                    f"Rev CAGR 5y `{_fmt_pct(row.get('Revenue CAGR (5y)'))}` · "
-                    f"FCF/NI `{_fmt_num(row.get('FCF / Net Income'), 2)}` · "
-                    f"Buyback `{_fmt_pct(row.get('Buyback Yield'))}`"
-                )
-                lines.append(
-                    f"- **Financial Health ({hl_lbl}):** "
-                    f"Piotroski `{pio}/9` · "
-                    f"Altman Z `{_fmt_num(row.get('Altman Z-Score'), 2)}` · "
-                    f"Beneish M `{_fmt_num(row.get('Beneish M-Score'), 2)}` · "
-                    f"Debt/Cap `{_fmt_pct(row.get('Total Debt / Total Capital'))}` · "
-                    f"Health Label `{row.get('Overall Health Label') or 'N/A'}` · "
-                    f"MCap `{_fmt_mcap_b(row.get('Market Cap (Adjusted)'))}`"
-                )
-                if al != "—":
-                    lines.append(f"- **Alerts:** {al}")
-                lines.append(
-                    f"- **Links:** [Yahoo Finance](https://finance.yahoo.com/quote/{tk.replace('.', '-')}) · "
-                    f"[SEC EDGAR](https://www.sec.gov/edgar/browse/?CIK={tk})"
-                )
-                lines.append("\n</details>\n")
+                lines.extend(_company_detail_lines(idx, row, ev, "Deep Dive Table", "deep-dive"))
         else:
             lines.append("*No companies qualified for Deep Dive in this run.*")
             lines.append("")
 
-    # ── Watchlist (compact 8-column table) ──
+    # ── Watchlist (compact table linking directly to per-company detail sections) ──
     if "Watchlist" in keep_buckets:
-        lines.append(f"## 📋 Watchlist ({len(wl_items)} companies)")
+        lines.append("## Watchlist")
         lines.append("")
-        lines.append("*Excellent business quality + solid financial health, waiting for a better entry price. Sorted by Market Cap.*")
+        lines.append(
+            f"**{len(wl_items)} companies** — *Excellent business quality + solid financial health, waiting for a "
+            "better entry price (sorted by Market Cap). Click any ticker to jump to its full calculated metrics and source links.*"
+        )
         lines.append("")
         if wl_items:
-            lines.append("| # | Ticker | Company | MCap | Score | Price | Upside | Valuation |")
-            lines.append("|---:|---|---|---:|---:|---:|---:|---|")
+            lines.append("| # | Ticker | Company | MCap | Score | Price | Fair Value | Upside | Valuation |")
+            lines.append("|---:|---|---|---:|---:|---:|---:|---:|---|")
             for idx, (row, ev) in enumerate(wl_items, start=1):
                 tk = str(row.get("Ticker") or "")
                 nm = _clean_name(row.get("Name", ""))
                 pr_lbl = PRICE_EN.get(ev["precio"], ev["precio"])
                 lines.append(
-                    f"| {idx} | {_ticker_link(tk)} | {nm} | {_fmt_mcap_b(row.get('Market Cap (Adjusted)'))} | "
+                    f"| {idx} | {_ticker_anchor_link(tk)} | {nm} | {_fmt_mcap_b(row.get('Market Cap (Adjusted)'))} | "
                     f"{ev['punt']}/10 | {_fmt_price(row.get('Price, Current'))} | "
-                    f"{_fmt_pct(ev.get('upside'), signed=True)} | {pr_lbl} |"
+                    f"{_fmt_price(row.get('Fair Value'))} | {_fmt_pct(ev.get('upside'), signed=True)} | "
+                    f"{pr_lbl} |"
                 )
+            lines.append("")
+            lines.append("### Watchlist — Company Details")
+            lines.append("")
+            for idx, (row, ev) in enumerate(wl_items, start=1):
+                lines.extend(_company_detail_lines(idx, row, ev, "Watchlist Table", "watchlist"))
         else:
             lines.append("*No companies qualified for Watchlist in this run.*")
-        lines.append("")
+            lines.append("")
 
     # ── Methodology & Disclaimer ──
     lines.append("## Methodology Notes")
