@@ -484,6 +484,7 @@ def compute_company_metrics(
     fallback_name: str = "",
     fallback_full_ticker: str = "",
     edgar_ltm_pair: tuple[dict[str, float], dict[str, float]] | None = None,
+    cik: str | None = None,
 ) -> dict[str, Any]:
     """Combina EDGAR + yfinance y produce la fila exacta con los 25 encabezados canónicos del motor AAI."""
     info = yf_data.get("info", {}) or {}
@@ -725,4 +726,5 @@ def compute_company_metrics(
         "PEG Ratio Fwd": peg_fwd,
         "_fv_breakdown": fv_breakdown,
         "_analyst_target": info.get("targetMeanPrice"),
+        "_cik": cik,
     }
