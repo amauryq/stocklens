@@ -8,7 +8,7 @@ description: >-
 
 # Stock Evaluation Skill
 
-When asked to evaluate an individual stock ticker, gather current market data (e.g. via `scripts/market-fetch.py <TICKER>` and web/filing checks when available) and execute the following 5-step checklist:
+When asked to evaluate an individual stock ticker, gather current market and SEC EDGAR filing data (e.g. via `uv run --no-sync python pipelines/free_screener/run_free_screener.py --tickers <TICKER>` and web/filing checks when available) and execute the following 5-step checklist:
 
 1. **Valuation**: Compare P/E, P/S, and EV/EBITDA against the 5-year historical median and industry peers.
 2. **Profitability**: Check Gross Margin trend, Operating Margin, and Return on Invested Capital (ROIC > 10% preferred).

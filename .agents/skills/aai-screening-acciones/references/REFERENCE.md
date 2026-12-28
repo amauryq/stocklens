@@ -4,7 +4,7 @@ Data source: **InvestingPro Pro+** (composite scores such as Piotroski/Altman/Be
 
 ## Required Columns (Exact Names — Column Order Does Not Matter)
 
-The motor reads strictly by **column header name**, never by position. Ensure the InvestingPro UI is set to **English** before exporting.
+The motor reads strictly by **column header name**, never by position. Ensure the InvestingPro UI is set to **English** before exporting. A synthetic workbook with all 25 canonical headers is provided at [assets/AAI_Screening_Template.xlsx](../assets/AAI_Screening_Template.xlsx) *(fictional rows; other providers such as Finbox require exact header mapping and decimal-fraction percentage verification before trusting results)*.
 
 **Essential (3 — motor stops if any are missing):**
 - `Name` · `Ticker` · `Price, Current`

@@ -26,8 +26,7 @@ jobs:
         run: |
           uv run --no-sync python -m py_compile \
             pipelines/free_screener/*.py \
-            .agents/skills/aai-screening-acciones/scripts/*.py \
-            scripts/market-fetch.py
+            .agents/skills/aai-screening-acciones/scripts/*.py
 
       - name: Verify canonical AAI motor imports cleanly
         run: |

@@ -15,12 +15,11 @@ This repository (`stocklens`) is the single source of truth for quantitative sto
 - **Autonomous Free Screener**: Run `uv run --no-sync python pipelines/free_screener/run_free_screener.py` to pre-filter primary US exchanges, compute all 25 indicators via SEC EDGAR + `yfinance`, and generate both an interactive HTML report (`./outputs/Report_Free_Screener_<YYYY-MM-DD_HH-MM-SS>.html`) and a clean Markdown report (`.md`). Local API caches live in `./cache/` (gitignored).
 - **InvestingPro exports**: Optional `.xlsx` exports live in `./data/` (gitignored). For InvestingPro Google Sheets URLs, download a timestamped copy into `./data/` via `.agents/skills/aai-screening-acciones/scripts/fetch_gsheet.py` first. If no file or URL is specified when running the AAI screener, use the most recently modified `.xlsx` in `./data/` and state which file was used.
 - **Timestamped AAI reports**: Run via `.agents/skills/aai-screening-acciones/scripts/run_screening.py` with `--outdir ./outputs` so outputs include a full timestamp (`YYYY-MM-DD_HH-MM-SS`) without overwriting earlier same-day runs or modifying `motor_screening.py`.
-- **Quick market data**: Use `uv run --no-sync python scripts/market-fetch.py <TICKER>` to pull basic Yahoo Finance metrics (`yfinance`).
 
 ## Installed Agent Skills
 - `.agents/skills/free-screener/` — Autonomous free SEC EDGAR + `yfinance` pipeline (`pipelines/free_screener/`), transparent Fair Value & Health models, clean Markdown reports, and InvestingPro benchmark comparator (`compare_benchmark.py`).
 - `.agents/skills/aai-screening-acciones/` — Ported Aprende a Invertir (AAI) quantitative screening motor (`motor_screening.py`), Google Sheets fetcher (`fetch_gsheet.py`), timestamped runner (`run_screening.py`), and Pro Research PDF deep-dive guide.
   - Preserve the full skill directory structure (`SKILL.md`, `scripts/`, `references/`, `assets/`); `references/sectores_excluidos.csv` is required by the motor.
   - Do not modify scoring logic or thresholds in `scripts/motor_screening.py`.
-  - Validate syntax with `uv run --no-sync python -m py_compile pipelines/free_screener/*.py .agents/skills/aai-screening-acciones/scripts/*.py scripts/market-fetch.py`.
+  - Validate syntax with `uv run --no-sync python -m py_compile pipelines/free_screener/*.py .agents/skills/aai-screening-acciones/scripts/*.py`.
 - `.agents/skills/stock-eval/` — 5-step fundamental checklist for evaluating an individual stock ticker.
