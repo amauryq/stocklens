@@ -36,13 +36,8 @@ stocklens/
 │   │   ├── scripts/run_screening.py   # Runs motor_screening.py with timestamped outputs
 │   │   ├── references/REFERENCE.md
 │   │   ├── references/sectores_excluidos.csv
-│   │   └── assets/
+│   │   └── assets/                   # Logos & canonical AAI_Screening_Template.xlsx
 │   └── stock-eval/SKILL.md           # 5-step single-stock fundamental checklist
-├── scripts/
-│   └── market-fetch.py               # Quick single-ticker yfinance fetcher
-├── examples/
-│   ├── AAI_Screening_Template.xlsx   # Synthetic workbook with canonical column headers
-│   └── README.md
 ├── data/                             # Local exports (gitignored)
 └── outputs/                          # Generated reports & dashboards (gitignored)
 ```
@@ -85,11 +80,6 @@ uv run python .agents/skills/aai-screening-acciones/scripts/run_screening.py "ht
 ```bash
 uv run python pipelines/free_screener/run_free_screener.py --from-benchmark "data/<investingpro>.xlsx" --sample dd+top20 --keep-all --no-motor
 uv run python pipelines/free_screener/compare_benchmark.py --free "data/Free_Screener_<ts>.xlsx" --benchmark "data/<investingpro>.xlsx"
-```
-
-### 4. Quick Single-Ticker Lookup
-```bash
-uv run python scripts/market-fetch.py AAPL
 ```
 
 ## Methodology & Disclaimer
