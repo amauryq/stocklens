@@ -11,6 +11,7 @@ StockLens supports **two data workflows** evaluated through the same canonical s
 ```text
 stocklens/
 ├── AGENTS.md                         # Workspace rules & agent conventions
+├── Makefile                          # Command shortcuts for Free, InvestingPro & Benchmark runs
 ├── pyproject.toml                    # Project dependencies managed by uv
 ├── uv.lock                           # Locked reproducible environment
 ├── .python-version                   # Pinned Python version (3.13)
@@ -47,40 +48,16 @@ stocklens/
 Requires [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
-uv sync
-cp .env.example .env   # Adjust MIN_MARKET_CAP and FREE_SCREENER_KEEP_BUCKETS as needed
+make setup             # Runs uv sync and creates .env from .env.example if missing
 ```
 
 ## Usage
 
-### 1. Autonomous Free Screener (No Excel / No Subscription)
-Reads `.env` (`MIN_MARKET_CAP`, `FREE_SCREENER_KEEP_BUCKETS=Deep Dive,Watchlist`), pre-filters primary US exchanges, computes all 25 indicators via SEC EDGAR + `yfinance`, and writes both an interactive HTML report and a Markdown report to `outputs/Report_Free_Screener_<YYYY-MM-DD_HH-MM-SS>.{html,md}`:
+All execution workflows and variations are defined in [Makefile](Makefile). Run `make` (or `make help`) to see every command and override.
 
-```bash
-uv run python pipelines/free_screener/run_free_screener.py
-```
-
-Useful options:
-- `--min-market-cap 500000000` — Override `.env` minimum market cap (e.g. include small caps)
-- `--keep-buckets "Deep Dive"` — Keep only Deep Dive companies
-- `--tickers AAPL,MSFT,DECK` — Run on a custom ticker list
-- `--force-refresh` — Bypass local disk cache (`cache/`)
-- `--save-xlsx` / `--with-aai-outputs` — Also emit an `.xlsx` export and legacy AAI Excel/HTML dashboard
-
-### 2. InvestingPro Export or Google Sheets Link
-```bash
-# Local .xlsx export (or omit path to use latest .xlsx in data/)
-uv run python .agents/skills/aai-screening-acciones/scripts/run_screening.py "data/<export>.xlsx" --outdir ./outputs
-
-# Direct InvestingPro Google Sheets URL
-uv run python .agents/skills/aai-screening-acciones/scripts/run_screening.py "https://docs.google.com/spreadsheets/d/<SHEET_ID>/edit" --outdir ./outputs
-```
-
-### 3. Benchmark Free Screener vs. InvestingPro
-```bash
-uv run python pipelines/free_screener/run_free_screener.py --from-benchmark "data/<investingpro>.xlsx" --sample dd+top20 --keep-all --no-motor
-uv run python pipelines/free_screener/compare_benchmark.py --free "data/Free_Screener_<ts>.xlsx" --benchmark "data/<investingpro>.xlsx"
-```
+- **Free Way (Autonomous US Scan — SEC EDGAR + `yfinance`, no subscription):** `make free`
+- **InvestingPro Way (Excel / Google Sheets export):** `make pro` (or `make pro-gsheet URL="..."`)
+- **Benchmark (Free vs. InvestingPro):** `make bench`
 
 ## Methodology & Disclaimer
 
