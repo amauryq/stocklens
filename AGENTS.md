@@ -10,11 +10,13 @@ This repository (`stocklens`) is the single source of truth for quantitative sto
 
 ## Project Conventions
 - **Python environment (`uv`)**: Dependencies and Python (`3.13`) are managed with `uv` via `pyproject.toml`, `uv.lock`, and `.python-version`. Run `uv sync` to create/update `.venv`, and execute scripts with `uv run --no-sync python ...`.
-- **Configuration (`.env`)**: Free Screener defaults (`MIN_MARKET_CAP`, `FREE_SCREENER_KEEP_BUCKETS`, cloud pre-filter thresholds, `SEC_USER_AGENT`) live in `.env` (template in `.env.example`).
-- **Git & PR workflow (`main` protected)**: Never commit or push directly to `main`. Always create a feature branch off `main`, validate syntax (`py_compile`), and open a Pull Request so CI (`lint-and-syntax`) and review rules run before merging.
-- **Autonomous Free Screener**: Run `uv run --no-sync python pipelines/free_screener/run_free_screener.py` to pre-filter primary US exchanges, compute all 25 indicators via SEC EDGAR + `yfinance`, and generate both an interactive HTML report (`./outputs/Report_Free_Screener_<YYYY-MM-DD_HH-MM-SS>.html`) and a clean Markdown report (`.md`). Local API caches live in `./cache/` (gitignored).
-- **InvestingPro exports**: Optional `.xlsx` exports live in `./data/` (gitignored). For InvestingPro Google Sheets URLs, download a timestamped copy into `./data/` via `.agents/skills/aai-screening-acciones/scripts/fetch_gsheet.py` first. If no file or URL is specified when running the AAI screener, use the most recently modified `.xlsx` in `./data/` and state which file was used.
-- **Timestamped AAI reports**: Run via `.agents/skills/aai-screening-acciones/scripts/run_screening.py` with `--outdir ./outputs` so outputs include a full timestamp (`YYYY-MM-DD_HH-MM-SS`) without overwriting earlier same-day runs or modifying `motor_screening.py`.
+- **Configuration (`.env`)**: All screener settings (`MIN_MARKET_CAP`, `FREE_SCREENER_KEEP_BUCKETS`, cloud pre-filter thresholds, `SEC_USER_AGENT`, `SOURCE`) live in `.env` (template in `.env.example`).
+- **Git & PR workflow (`main` protected)**: Never commit or push directly to `main`. Always create a feature branch off `main`, validate syntax (`make check` / `py_compile`), and open a Pull Request so CI (`lint-and-syntax`) and review rules run before merging.
+- **Reports (HTML-only via `Makefile`)**:
+  - `make free` (`pipelines/free_screener/run_free_screener.py`) → `outputs/free-<YYYY-MM-DD_HH-MM-SS>.html` (and caches `cache/latest_free_run.json`).
+  - `make pro` (`pipelines/free_screener/run_pro_screener.py`) → `outputs/<source_stem>.html` (reads `SOURCE` from CLI/`.env` — Google Sheets URL or local path — or auto-picks the newest InvestingPro `.xlsx` in `data/`).
+  - `make compare` (`pipelines/free_screener/run_compare.py`) → `outputs/compare-<YYYY-MM-DD_HH-MM-SS>.html` (side-by-side Free vs. InvestingPro comparison).
+- **Legacy AAI Excel/Dashboard**: Optional `.xlsx` exports live in `./data/` (gitignored). The canonical AAI runner `.agents/skills/aai-screening-acciones/scripts/run_screening.py` remains available for legacy Excel/HTML dashboard outputs without modifying `motor_screening.py`.
 
 ## Installed Agent Skills
 - `.agents/skills/free-screener/` — Autonomous free SEC EDGAR + `yfinance` pipeline (`pipelines/free_screener/`), transparent Fair Value & Health models, clean Markdown reports, and InvestingPro benchmark comparator (`compare_benchmark.py`).

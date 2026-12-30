@@ -29,6 +29,7 @@ class ScreenerConfig:
     prefilter_min_roe: float
     prefilter_min_rotc: float
     sec_user_agent: str
+    pro_source: str | None = None
 
 
 def load_config(env_path: Path | None = None) -> ScreenerConfig:
@@ -42,10 +43,12 @@ def load_config(env_path: Path | None = None) -> ScreenerConfig:
         "SEC_USER_AGENT",
         "stocklens/1.0 (contact: research@stocklens.local)",
     )
+    pro_source = os.environ.get("SOURCE", "").strip() or None
     return ScreenerConfig(
         min_market_cap=min_mcap,
         keep_buckets=keep_buckets,
         prefilter_min_roe=min_roe,
         prefilter_min_rotc=min_rotc,
         sec_user_agent=sec_ua,
+        pro_source=pro_source,
     )

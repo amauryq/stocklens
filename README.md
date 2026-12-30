@@ -3,8 +3,9 @@
 Quantitative stock screening, fundamental analysis, and transparent valuation workspace built around a 3-tribunal methodology (**Quality → Financial Health → Valuation**).
 
 StockLens supports **two data workflows** evaluated through the same canonical scoring engine:
-1. **Free Autonomous Screener (Recommended — no subscription required):** Pre-filters primary US exchanges via `yfinance`, pulls multi-year SEC EDGAR XBRL filings (`10-K` / `10-Q`), computes all 25 metrics (including transparent Fair Value & Health models), and generates both a self-contained **interactive HTML report** (inline expandable 3-tribunal breakdowns, sortable tables, search filter) and a diffable **Markdown report** focused on **Deep Dive** and **Watchlist** companies.
-2. **InvestingPro Screener Adapter:** Accepts either an InvestingPro `.xlsx` export or a direct Google Sheets link, running the canonical Aprende a Invertir (AAI) engine to produce timestamped Excel and interactive HTML outputs.
+1. **Free Autonomous Screener (Recommended — no subscription required):** Pre-filters primary US exchanges via `yfinance`, pulls multi-year SEC EDGAR XBRL filings (`10-K` / `10-Q`), computes all 25 metrics (including a calibrated 4-model Fair Value & transparent Health model), and generates a self-contained **interactive HTML report** (`outputs/free-<timestamp>.html`) with inline expandable 3-tribunal breakdowns, sortable tables, and live search.
+2. **InvestingPro Screener Adapter:** Reads `SOURCE` from `.env` (an InvestingPro Google Sheets URL or the latest `.xlsx` export in `data/`), evaluates through the untouched canonical AAI engine, and produces a matching interactive HTML report (`outputs/<source_stem>.html`).
+3. **Side-by-Side Comparison (`make compare`):** Combines your latest Free and InvestingPro runs into a single interactive HTML report (`outputs/compare-<timestamp>.html`) to inspect bucket matches, disagreements, and metric-by-metric diffs side by side.
 
 ## Project Structure
 
@@ -22,12 +23,13 @@ stocklens/
 │       ├── universe.py               # Free US market cloud pre-filter (yf.screen)
 │       ├── sec_edgar.py              # SEC EDGAR XBRL client (split-adjusted + LTM 10-Q/10-K)
 │       ├── market_data.py            # yfinance market data & LTM fallback with disk cache
-│       ├── metrics.py                # 25 indicators + transparent Fair Value & Health models
-│       ├── html_report.py            # Self-contained interactive HTML report (inline expand + sort)
-│       ├── markdown_report.py        # Compact Markdown report generator (Deep Dive + Watchlist)
+│       ├── metrics.py                # 25 indicators + calibrated 4-model Fair Value & Health
+│       ├── html_report.py            # Self-contained interactive HTML reports (free, pro, compare)
 │       ├── exporter.py               # Optional AAI-compatible .xlsx exporter
-│       ├── compare_benchmark.py      # Side-by-side accuracy comparator vs InvestingPro
-│       └── run_free_screener.py      # Autonomous CLI entrypoint
+│       ├── compare_benchmark.py      # CLI accuracy comparator vs InvestingPro
+│       ├── run_free_screener.py      # Autonomous Free Screener CLI (`make free`)
+│       ├── run_pro_screener.py       # InvestingPro HTML report CLI (`make pro`)
+│       └── run_compare.py            # Combined Free vs. Pro HTML CLI (`make compare`)
 ├── .agents/skills/
 │   ├── free-screener/SKILL.md        # Agent skill for autonomous free screening & benchmarking
 │   ├── aai-screening-acciones/       # Ported AAI quantitative screening motor (v1 r13)
@@ -53,16 +55,17 @@ make setup             # Runs uv sync and creates .env from .env.example if miss
 
 ## Usage
 
-All execution workflows and variations are defined in [Makefile](Makefile). Run `make` (or `make help`) to see every command and override.
+All configuration parameters live in `.env` (see `.env.example`), and all commands live in [Makefile](Makefile). Run `make` to see available targets:
 
-- **Free Way (Autonomous US Scan — SEC EDGAR + `yfinance`, no subscription):** `make free`
-- **InvestingPro Way (Excel / Google Sheets export):** `make pro` (or `make pro-gsheet URL="..."`)
-- **Benchmark (Free vs. InvestingPro):** `make bench`
+- **`make free`** → `outputs/free-<timestamp>.html` (SEC EDGAR + `yfinance`, no subscription)
+- **`make pro`** → `outputs/<source_stem>.html` (uses `SOURCE="https://..."` or latest `.xlsx` in `data/`)
+- **`make compare`** → `outputs/compare-<timestamp>.html` (Free vs. InvestingPro side by side)
+- **`make open`** → opens the most recent HTML report in your browser
 
 ## Methodology & Disclaimer
 
 - **Scoring philosophy:** Quality (Greenblatt ROIC + MSCI ROE/Leverage + AQR 4-Pillar) → Financial Health (LTM Piotroski F-Score, Altman Z-Score, LTM Beneish M-Score) → Valuation (EV/EBIT, FCF Yield, Fair Value Upside, Analyst Consensus).
-- **Transparent Fair Value:** Median of 3 auditable models—2-stage FCF DCF (CAPM WACC, 2.75% terminal growth), quality-adjusted EV/EBIT multiple, and LTM/Forward P/E multiple.
+- **Transparent Fair Value (4-Model Median):** 2-stage FCF DCF (CAPM WACC), sector/quality-adjusted EV/EBIT, EV/EBITDA (resilient to M&A amortization), and LTM/Forward P/E, calibrated for forward earnings trajectory.
 - **Educational use only:** This project is a quantitative research and screening tool, not financial advice. *Deep Dive* means research further, not buy.
 
 ## References

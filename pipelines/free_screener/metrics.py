@@ -5,11 +5,27 @@ Transparent calculation of all 25 canonical screening indicators from:
   2) yfinance market data & LTM statements (price, Market Cap, EV, Beta, analyst targets, and IFRS fallback)
 
 Includes transparent models replacing InvestingPro's two proprietary metrics:
-  - Fair Value: median of 3 auditable models (2-stage FCF DCF + quality-adjusted EV/EBIT + LTM/Forward P/E)
+  - Fair Value: median of 4 auditable models (2-stage FCF DCF + sector/quality-adjusted EV/EBIT + EV/EBITDA + LTM/Forward P/E)
   - Overall Health Label: transparent 0-100 composite (Piotroski + Altman + Profitability + Cash/Debt)
 """
+import math
 from statistics import median
 from typing import Any
+
+# Sector-aware growth & valuation multiple caps:
+# (max_5y_growth, max_ev_ebit, max_ev_ebitda, max_pe, is_commodity_cyclical)
+_SECTOR_FV_CAPS: dict[str, tuple[float, float, float, float, bool]] = {
+    "Energy":                 (0.06, 10.5,  7.5, 12.5, True),
+    "Basic Materials":        (0.06, 11.5,  8.5, 13.5, True),
+    "Consumer Cyclical":      (0.10, 15.5, 11.5, 17.5, False),
+    "Industrials":            (0.11, 18.0, 13.5, 20.5, False),
+    "Consumer Defensive":     (0.09, 17.5, 13.5, 20.5, False),
+    "Utilities":              (0.06, 14.5, 10.5, 16.5, False),
+    "Real Estate":            (0.07, 15.5, 12.0, 17.5, False),
+    "Healthcare":             (0.13, 21.5, 16.0, 23.5, False),
+    "Communication Services": (0.13, 21.0, 15.5, 23.5, False),
+    "Technology":             (0.15, 24.0, 18.5, 26.5, False),
+}
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -303,7 +319,9 @@ def _compute_fair_value(
     fcf_3y_med: float | None,
     ebit_ltm: float | None,
     ebit_3y_med: float | None,
+    ebitda_ltm: float | None,
     net_income_ltm: float | None,
+    trailing_eps: float | None,
     forward_eps: float | None,
     cash: float,
     total_debt: float,
@@ -312,57 +330,100 @@ def _compute_fair_value(
     roic: float | None,
     gross_margin: float | None,
     beta: float | None,
+    sector: str | None = None,
 ) -> tuple[float | None, dict[str, float | None]]:
     """
-    Modelo transparente propio de Fair Value (por acción):
-      1) DCF FCF a 2 etapas (5 años de crecimiento conservador + valor terminal 2.75%, WACC por CAPM)
-         usando FCF normalizado (65% LTM + 35% mediana 3y) para no extrapolar picos cíclicos
-      2) Múltiplo EV/EBIT normalizado por calidad (ROIC + Gross Margin) y crecimiento (rango 8x - 23x)
-      3) Poder de utilidades (P/E normalizado 10x - 25x sobre EPS LTM/Forward)
-    Devuelve (fair_value_compuesto, desglose_por_modelo).
+    Transparent 4-model Fair Value (per share), sector-aware and forward-earnings calibrated:
+      1) 2-stage FCF DCF (5y growth + terminal growth, CAPM WACC)
+      2) Sector/quality-adjusted EV/EBIT multiple
+      3) Sector/quality-adjusted EV/EBITDA multiple (resilient to M&A intangible amortization)
+      4) Normalized P/E multiple on LTM/Forward EPS blend
+    Returns (composite_fair_value, model_breakdown_dict).
     """
-    details: dict[str, float | None] = {"dcf": None, "ev_ebit": None, "pe_norm": None}
+    details: dict[str, float | None] = {
+        "dcf": None,
+        "ev_ebit": None,
+        "ev_ebitda": None,
+        "pe_norm": None,
+    }
     if not shares or shares <= 0:
         return None, details
 
-    # Crecimiento conservador base para proyecciones (entre 2% y 14%):
-    # Anclado en Revenue CAGR (menos ruidoso que picos cíclicos de EPS) y suavizado con EPS growth.
-    if rev_cagr is not None and eps_growth is not None:
-        g_proj = _clamp(0.65 * _clamp(rev_cagr, -0.05, 0.16) + 0.35 * _clamp(eps_growth, -0.05, 0.16), 0.02, 0.14)
-    elif rev_cagr is not None:
-        g_proj = _clamp(rev_cagr, 0.02, 0.14)
-    elif eps_growth is not None:
-        g_proj = _clamp(eps_growth, 0.02, 0.14)
-    else:
-        g_proj = 0.05
+    max_g, max_ev_ebit, max_ev_ebitda, max_pe, is_commodity = _SECTOR_FV_CAPS.get(
+        sector or "", (0.12, 19.0, 14.0, 21.0, False)
+    )
 
-    # Ajuste estructural por calidad de margen (negocios asset-light de alto margen vs cíclicos/bajo margen)
+    eps_ltm = (net_income_ltm / shares) if (net_income_ltm is not None and net_income_ltm > 0) else trailing_eps
+    fwd_ratio = (
+        (forward_eps / eps_ltm)
+        if (eps_ltm is not None and eps_ltm > 0 and forward_eps is not None and forward_eps > 0)
+        else None
+    )
+    pe_ltm = (price / eps_ltm) if (price and eps_ltm is not None and eps_ltm > 0) else None
+
+    # Historical growth anchor, tempered by forward EPS trajectory and capped by sector economics
+    if rev_cagr is not None and eps_growth is not None:
+        g_hist = 0.65 * _clamp(rev_cagr, -0.05, 0.18) + 0.35 * _clamp(eps_growth, -0.05, 0.18)
+    elif rev_cagr is not None:
+        g_hist = _clamp(rev_cagr, -0.05, 0.18)
+    elif eps_growth is not None:
+        g_hist = _clamp(eps_growth, -0.05, 0.18)
+    else:
+        g_hist = 0.05
+
+    if fwd_ratio is not None:
+        fwd_g = _clamp(fwd_ratio - 1.0, -0.15, 0.25)
+        if fwd_ratio < 0.98:
+            g_proj = _clamp(min(g_hist, 0.50 * g_hist + 0.50 * fwd_g), 0.01, max_g)
+        else:
+            g_proj = _clamp(0.65 * g_hist + 0.35 * fwd_g, 0.02, max_g)
+    else:
+        g_proj = _clamp(g_hist, 0.02, max_g)
+
+    # Structural margin quality bonus (excluded for commodity cyclicals like Oil & Gas)
     gm_adj = 0.0
-    if gross_margin is not None:
+    if gross_margin is not None and not is_commodity:
         if gross_margin >= 0.60:
-            gm_adj = 3.0
+            gm_adj = 2.5
         elif gross_margin >= 0.45:
             gm_adj = 1.0
         elif gross_margin < 0.32:
-            gm_adj = -2.5
+            gm_adj = -2.0
 
     b = beta if beta is not None else 1.0
     wacc = _clamp(0.043 + b * 0.048, 0.078, 0.115)
-    g_term = 0.0275
+    g_term = 0.025 if is_commodity else 0.0275
 
-    # Base operativa LTM (sin penalizar a empresas en crecimiento rápido con promedios históricos bajos;
-    # solo suaviza ligeramente si LTM duplica la mediana 3y en un negocio cíclico de margen bruto < 40%).
-    is_cyclical = (gross_margin is not None and gross_margin < 0.40)
+    # Smooth peak-cycle LTM spikes (commodity sectors, low-margin cyclicals, or low-P/E cycle peaks like memory semis)
+    is_cyclical = is_commodity or (gross_margin is not None and gross_margin < 0.40) or (pe_ltm is not None and pe_ltm < 12.0)
     fcf_base = fcf_ltm
-    if is_cyclical and fcf_ltm is not None and fcf_ltm > 0 and fcf_3y_med is not None and fcf_3y_med > 0 and fcf_ltm > 1.5 * fcf_3y_med:
-        fcf_base = 0.65 * fcf_ltm + 0.35 * fcf_3y_med
+    if is_cyclical and fcf_ltm is not None and fcf_ltm > 0 and fcf_3y_med is not None and fcf_3y_med > 0 and fcf_ltm > 1.4 * fcf_3y_med:
+        fcf_base = 0.55 * fcf_ltm + 0.45 * fcf_3y_med
     ebit_base = ebit_ltm
-    if is_cyclical and ebit_ltm is not None and ebit_ltm > 0 and ebit_3y_med is not None and ebit_3y_med > 0 and ebit_ltm > 1.5 * ebit_3y_med:
-        ebit_base = 0.65 * ebit_ltm + 0.35 * ebit_3y_med
+    if is_cyclical and ebit_ltm is not None and ebit_ltm > 0 and ebit_3y_med is not None and ebit_3y_med > 0 and ebit_ltm > 1.4 * ebit_3y_med:
+        ebit_base = 0.55 * ebit_ltm + 0.45 * ebit_3y_med
+    ebitda_base = ebitda_ltm
+    if is_cyclical and ebitda_base is not None and ebit_ltm is not None and ebit_base is not None and ebit_ltm > 0 and ebit_base < ebit_ltm:
+        ebitda_base *= ebit_base / ebit_ltm
+
+    # Bounded forward run-rate adjustment when forward EPS diverges sharply from trailing GAAP
+    # (captures M&A amortization / AI inflection like AVGO, TER and forward rollovers like CF, GOOGL)
+    fwd_scale = 1.0
+    if fwd_ratio is not None:
+        if fwd_ratio < 0.95:
+            fwd_scale = _clamp(math.sqrt(fwd_ratio), 0.72, 1.0)
+        elif fwd_ratio > 1.15 and not is_commodity and (pe_ltm is None or pe_ltm > 14.0):
+            fwd_scale = _clamp(math.sqrt(fwd_ratio), 1.0, 1.95)
+    if fcf_base is not None and fcf_base > 0:
+        fcf_base *= fwd_scale
+    if ebit_base is not None and ebit_base > 0:
+        ebit_base *= fwd_scale
+    if ebitda_base is not None and ebitda_base > 0:
+        ebitda_base *= fwd_scale
 
     models: list[float] = []
 
-    # 1. DCF FCF 2 etapas
+    # 1. 2-stage FCF DCF
     if fcf_base is not None and fcf_base > 0:
         pv = 0.0
         fcf_yr = fcf_base
@@ -378,25 +439,34 @@ def _compute_fair_value(
             details["dcf"] = round(v, 2)
             models.append(v)
 
-    # 2. EV / EBIT normalizado por crecimiento + ROIC + Gross Margin
+    # 2. EV / EBIT normalized by sector, growth, ROIC, and Gross Margin
     if ebit_base is not None and ebit_base > 0:
         qual_bonus = 2.0 if (roic is not None and roic >= 0.20) else (0.5 if (roic is not None and roic >= 0.12) else 0.0)
-        target_mult = _clamp(10.0 + 55.0 * max(0.0, g_proj) + qual_bonus + gm_adj, 7.5, 23.0)
+        target_mult = _clamp(10.0 + 55.0 * max(0.0, g_proj) + qual_bonus + gm_adj, 7.0, max_ev_ebit)
         eq_val = ebit_base * target_mult + cash - total_debt
         if eq_val > 0:
             v = eq_val / shares
             details["ev_ebit"] = round(v, 2)
             models.append(v)
 
-    # 3. Poder de utilidades (P/E normalizado sobre EPS LTM / Forward)
-    eps_ltm = (net_income_ltm / shares) if (net_income_ltm is not None and net_income_ltm > 0) else None
-    if eps_ltm and forward_eps and forward_eps > 0:
-        eps_base = 0.45 * eps_ltm + 0.55 * forward_eps
+    # 3. EV / EBITDA normalized (immune to heavy M&A intangible amortization)
+    if ebitda_base is not None and ebitda_base > 0:
+        qual_bonus = 1.5 if (roic is not None and roic >= 0.20) else (0.5 if (roic is not None and roic >= 0.12) else 0.0)
+        target_ebitda_mult = _clamp(7.5 + 42.0 * max(0.0, g_proj) + qual_bonus + 0.7 * gm_adj, 5.5, max_ev_ebitda)
+        eq_val = ebitda_base * target_ebitda_mult + cash - total_debt
+        if eq_val > 0:
+            v = eq_val / shares
+            details["ev_ebitda"] = round(v, 2)
+            models.append(v)
+
+    # 4. Earnings power (normalized P/E on LTM/Forward EPS blend)
+    if eps_ltm is not None and eps_ltm > 0 and forward_eps is not None and forward_eps > 0:
+        eps_base = (0.60 * eps_ltm + 0.40 * forward_eps) if is_cyclical else (0.40 * eps_ltm + 0.60 * forward_eps)
     else:
-        eps_base = eps_ltm or (forward_eps if (forward_eps and forward_eps > 0) else None)
+        eps_base = eps_ltm if (eps_ltm is not None and eps_ltm > 0) else (forward_eps if (forward_eps and forward_eps > 0) else None)
     if eps_base and eps_base > 0:
         qual_bonus = 2.0 if (roic is not None and roic >= 0.20) else 0.0
-        target_pe = _clamp(11.5 + 65.0 * max(0.0, g_proj) + qual_bonus + gm_adj, 9.5, 25.0)
+        target_pe = _clamp(11.5 + 60.0 * max(0.0, g_proj) + qual_bonus + gm_adj, 9.0, max_pe)
         v = eps_base * target_pe
         if v > 0:
             details["pe_norm"] = round(v, 2)
@@ -685,7 +755,9 @@ def compute_company_metrics(
         fcf_3y_med=fcf_3y_med,
         ebit_ltm=ebit_ltm,
         ebit_3y_med=ebit_3y_med,
+        ebitda_ltm=info.get("ebitda"),
         net_income_ltm=ni_ltm,
+        trailing_eps=info.get("trailingEps"),
         forward_eps=info.get("forwardEps"),
         cash=cash_q,
         total_debt=debt_q,
@@ -694,7 +766,10 @@ def compute_company_metrics(
         roic=roic_ltm,
         gross_margin=gross_margin,
         beta=beta,
+        sector=info.get("sector"),
     )
+    fv_vals = [v for v in fv_breakdown.values() if v is not None and v > 0]
+    fv_spread = round(max(fv_vals) / min(fv_vals), 2) if len(fv_vals) >= 2 else None
     analyst_label = _compute_analyst_label(price, info.get("targetMeanPrice"))
     health_label = _compute_health_label(piotroski, altman_z, roic_ltm, gross_margin, fcf_ni, debt_cap)
 
@@ -725,6 +800,8 @@ def compute_company_metrics(
         "FCF / Net Income": fcf_ni,
         "PEG Ratio Fwd": peg_fwd,
         "_fv_breakdown": fv_breakdown,
+        "_fv_spread": fv_spread,
         "_analyst_target": info.get("targetMeanPrice"),
         "_cik": cik,
+        "_sector": info.get("sector"),
     }

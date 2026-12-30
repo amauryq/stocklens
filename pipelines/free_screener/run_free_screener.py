@@ -8,8 +8,9 @@ Default mode (ZERO arguments and ZERO Excel files required):
   3) Fetches & computes all 25 canonical metrics via SEC EDGAR XBRL + yfinance (disk-cached)
   4) Evaluates with the untouched canonical AAI 3-tribunal engine and keeps only
      configured buckets (default: Deep Dive + Watchlist)
-  5) Generates interactive HTML and clean Markdown reports in
-     ./outputs/Report_Free_Screener_<ts>.html and .md
+  5) Generates a self-contained interactive HTML report in
+     ./outputs/free-<YYYY-MM-DD_HH-MM-SS>.html and saves a snapshot in
+     ./cache/latest_free_run.json for instant Free vs. Pro comparison.
 
 Optional modes:
   --save-xlsx          Also save an AAI-compatible .xlsx export in ./data/
@@ -18,6 +19,7 @@ Optional modes:
   --from-benchmark ... Run on a benchmark universe (implies --save-xlsx and --keep-all)
 """
 import argparse
+import json
 import subprocess
 import sys
 from collections import Counter
@@ -37,7 +39,6 @@ import motor_screening as ms  # noqa: E402
 from config import load_config  # noqa: E402
 from exporter import CANONICAL_HEADERS, export_aai_workbook  # noqa: E402
 from html_report import generate_html_report  # noqa: E402
-from markdown_report import generate_markdown_report  # noqa: E402
 from market_data import MarketDataClient  # noqa: E402
 from metrics import compute_company_metrics  # noqa: E402
 from sec_edgar import SECEdgarClient, extract_edgar_annuals, extract_edgar_ltm_pair  # noqa: E402
@@ -241,20 +242,7 @@ def main():
 
     ts = args.timestamp or datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
 
-    md_path = Path(args.outdir) / f"Report_Free_Screener_{ts}.md"
-    generate_markdown_report(
-        evaluated=evaluated,
-        outpath=md_path,
-        timestamp=ts,
-        mode_label=mode_label,
-        keep_buckets=keep_buckets,
-        cloud_stats=cloud_stats,
-        edgar_hits=edgar_hits,
-        errors=errors,
-    )
-    print(f"Markdown report generated: {md_path}", flush=True)
-
-    html_path = Path(args.outdir) / f"Report_Free_Screener_{ts}.html"
+    html_path = Path(args.outdir) / f"free-{ts}.html"
     generate_html_report(
         evaluated=evaluated,
         outpath=html_path,
@@ -264,8 +252,25 @@ def main():
         cloud_stats=cloud_stats,
         edgar_hits=edgar_hits,
         errors=errors,
+        source_kind="free",
     )
-    print(f"HTML report generated:     {html_path}", flush=True)
+    print(f"HTML report generated: {html_path}", flush=True)
+
+    # Persist latest evaluated Free run snapshot for instant `make compare`
+    snapshot_path = Path(args.cache_dir) / "latest_free_run.json"
+    snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+    snapshot_path.write_text(
+        json.dumps(
+            {
+                "timestamp": ts,
+                "mode_label": mode_label,
+                "html_path": str(html_path),
+                "rows": rows,
+            },
+            default=str,
+        ),
+        encoding="utf-8",
+    )
 
     need_xlsx = args.save_xlsx or args.with_aai_outputs or (args.from_benchmark is not None)
     if need_xlsx:
