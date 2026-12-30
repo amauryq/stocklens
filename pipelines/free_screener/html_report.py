@@ -1898,10 +1898,10 @@ def generate_compare_html_report(
       <td class="col-tk" data-sort="{_esc(tk)}">{_ticker_link_html(link_row)}</td>
       <td class="col-name" data-sort="{_esc(nm.lower())}">{_company_cell_html(nm, sector)}</td>
       <td class="num" data-sort="{max_score}"><strong>{pr_e['punt']} / {fr_e['punt']}</strong></td>
+      <td class="num" data-sort="{_sort_val(price)}">{_esc(_fmt_price(price))}</td>
       <td data-sort="{_esc(p_bkt)}"><span class="pill {_bucket_pill_class(pr_e['balde'])}">{_esc(p_bkt)}</span></td>
       <td data-sort="{_esc(f_bkt)}"><span class="pill {_bucket_pill_class(fr_e['balde'])}">{_esc(f_bkt)}</span></td>
       <td data-sort="{status_sort}">{status_pill}</td>
-      <td class="num" data-sort="{_sort_val(price)}">{_esc(_fmt_price(price))}</td>
       <td class="col-fv" data-sort="{_sort_val(p_fv)}">{p_fv_html}</td>
       <td class="col-fv" data-sort="{_sort_val(f_fv)}">{f_fv_html}</td>
       <td class="num {fv_diff_cls}" data-sort="{_sort_val(abs_fv_gap)}">{_esc(_fmt_pct(fv_diff_pct, signed=True))}</td>
@@ -2063,10 +2063,10 @@ def generate_compare_html_report(
             <th class="sortable" data-col="1" data-type="str">Ticker</th>
             <th class="sortable" data-col="2" data-type="str">Company</th>
             <th class="num sortable" data-col="3" data-type="num">Score (P/F)</th>
-            <th class="sortable" data-col="4" data-type="str">Pro Bucket</th>
-            <th class="sortable" data-col="5" data-type="str">Free Bucket</th>
-            <th class="sortable" data-col="6" data-type="num">Status</th>
-            <th class="num sortable" data-col="7" data-type="num">Price</th>
+            <th class="num sortable" data-col="4" data-type="num">Price</th>
+            <th class="sortable" data-col="5" data-type="str">Pro Bucket</th>
+            <th class="sortable" data-col="6" data-type="str">Free Bucket</th>
+            <th class="sortable" data-col="7" data-type="num">Status</th>
             <th class="num sortable" data-col="8" data-type="num">Pro Fair Value</th>
             <th class="num sortable" data-col="9" data-type="num">Free Fair Value</th>
             <th class="num sortable" data-col="10" data-type="num">FV Diff</th>
