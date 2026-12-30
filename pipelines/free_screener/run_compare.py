@@ -27,10 +27,13 @@ from config import load_config  # noqa: E402
 from exporter import CANONICAL_HEADERS  # noqa: E402
 from fetch_gsheet import download_gsheet, is_gsheet_url  # noqa: E402
 from html_report import generate_compare_html_report  # noqa: E402
-from run_pro_screener import load_pro_evaluated, resolve_latest_pro_xlsx  # noqa: E402
+from run_pro_screener import _load_cached_profiles, load_pro_evaluated, resolve_latest_pro_xlsx  # noqa: E402
 
 
-def _eval_free_rows(rows: list[dict[str, Any]]) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
+def _eval_free_rows(
+    rows: list[dict[str, Any]],
+    profiles: dict[str, dict[str, str]] | None = None,
+) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
     hmap = {col: idx for idx, col in enumerate(CANONICAL_HEADERS)}
     raw, num, pctv = ms._mk_accessors(hmap)
     out: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
@@ -38,6 +41,14 @@ def _eval_free_rows(rows: list[dict[str, Any]]) -> dict[str, tuple[dict[str, Any
         tk = str(item.get("Ticker") or "").strip().upper()
         if not tk:
             continue
+        if profiles and tk in profiles:
+            prof = profiles[tk]
+            if prof.get("sector") and not item.get("_sector"):
+                item["_sector"] = prof["sector"]
+            if prof.get("industry") and not item.get("_industry"):
+                item["_industry"] = prof["industry"]
+            if prof.get("summary") and not item.get("_summary"):
+                item["_summary"] = prof["summary"]
         row_list = [item.get(col) for col in CANONICAL_HEADERS]
         ev = ms.evaluate(row_list, raw, num, pctv)
         out[tk] = (item, ev)
@@ -94,8 +105,9 @@ def main() -> None:
         if proc.returncode != 0 or not free_snap.exists():
             raise SystemExit(proc.returncode or 1)
 
+    profiles = _load_cached_profiles(cache_dir)
     free_meta = json.loads(free_snap.read_text(encoding="utf-8"))
-    free_map = _eval_free_rows(free_meta.get("rows", []))
+    free_map = _eval_free_rows(free_meta.get("rows", []), profiles=profiles)
     free_label = f"{free_meta.get('mode_label', 'Free Screener')} ({free_meta.get('timestamp', '')})"
 
     pro_path = _resolve_pro_path(cfg.pro_source, datadir, cache_dir, ts)

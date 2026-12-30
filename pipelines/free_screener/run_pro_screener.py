@@ -88,6 +88,37 @@ def _load_cached_cik_map(cache_dir: Path) -> dict[str, str]:
         return {}
 
 
+def _load_cached_profiles(cache_dir: Path) -> dict[str, dict[str, str]]:
+    """Loads ticker -> {sector, industry, summary} from local cache (offline, zero network)."""
+    profiles: dict[str, dict[str, str]] = {}
+    prof_path = cache_dir / "company_profiles.json"
+    if prof_path.exists():
+        try:
+            profiles = json.loads(prof_path.read_text(encoding="utf-8"))
+        except Exception:
+            profiles = {}
+    yf_dir = cache_dir / "yfinance"
+    if yf_dir.exists():
+        for p in yf_dir.glob("*.json"):
+            tk = p.stem.upper()
+            if tk in profiles and profiles[tk].get("summary"):
+                continue
+            try:
+                info = json.loads(p.read_text(encoding="utf-8")).get("info", {}) or {}
+            except Exception:
+                continue
+            entry = profiles.get(tk, {})
+            if info.get("sector") and not entry.get("sector"):
+                entry["sector"] = str(info["sector"])
+            if info.get("industry") and not entry.get("industry"):
+                entry["industry"] = str(info["industry"])
+            if info.get("longBusinessSummary") and not entry.get("summary"):
+                entry["summary"] = str(info["longBusinessSummary"])
+            if entry:
+                profiles[tk] = entry
+    return profiles
+
+
 def load_pro_evaluated(
     xlsx_path: Path,
     cache_dir: Path | None = None,
@@ -97,6 +128,7 @@ def load_pro_evaluated(
     missing_cols = [c for c in ms.COLS_NUCLEO + ms.COLS_OPCIONALES if c not in hmap]
     suspicious_pct = ms.verificar_convencion(filas, hmap)
     cik_map = _load_cached_cik_map(cache_dir) if cache_dir else {}
+    profiles = _load_cached_profiles(cache_dir) if cache_dir else {}
     raw, num, pctv = ms._mk_accessors(hmap)
     evaluated: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for row in filas:
@@ -117,6 +149,14 @@ def load_pro_evaluated(
         item["Ticker"] = tk
         if tk in cik_map:
             item["_cik"] = cik_map[tk]
+        if tk in profiles:
+            prof = profiles[tk]
+            if prof.get("sector"):
+                item["_sector"] = prof["sector"]
+            if prof.get("industry"):
+                item["_industry"] = prof["industry"]
+            if prof.get("summary"):
+                item["_summary"] = prof["summary"]
         evaluated.append((item, ev))
     return evaluated, missing_cols, suspicious_pct
 

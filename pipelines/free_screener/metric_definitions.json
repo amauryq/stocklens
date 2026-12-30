@@ -1,0 +1,128 @@
+{
+  "Price": {
+    "label": "Price",
+    "category": "Valuation",
+    "description": "Current market share price.",
+    "ranges": "Compare against Fair Value and Analyst Targets to assess margin of safety."
+  },
+  "Fair Value": {
+    "label": "Fair Value",
+    "category": "Valuation",
+    "description": "Estimated intrinsic value per share (4-model median in Free; multi-model consensus in Pro).",
+    "ranges": "Upside >= +20% Undervalued · -20% to +20% Fair · <= -20% Overvalued."
+  },
+  "Analyst Targets": {
+    "label": "Analyst Targets",
+    "category": "Valuation",
+    "description": "Wall Street consensus 12-month price target label.",
+    "ranges": "Bargain (>= +50%) · Undervalued (>= +18%) · Fair (-10% to +18%) · Overvalued (<= -10%)."
+  },
+  "EV / EBIT": {
+    "label": "EV / EBIT",
+    "category": "Valuation",
+    "description": "Enterprise Value divided by Operating Income — years of operating profit to buy the whole business (including debt).",
+    "ranges": "<= 10x attractive (AAI pass) · 10–20x fair · >= 20x or negative = expensive."
+  },
+  "FCF Yield": {
+    "label": "FCF Yield",
+    "category": "Valuation",
+    "description": "Free Cash Flow divided by Market Cap — cash return relative to market price.",
+    "ranges": ">= 4% attractive (AAI pass) · 2–4% moderate · <= 2% low / expensive."
+  },
+  "P/E Ratio": {
+    "label": "P/E Ratio",
+    "category": "Valuation",
+    "description": "Share Price divided by trailing 12-month Earnings Per Share (what you pay per $1 of net profit).",
+    "ranges": "< 15x value · 15–25x typical quality · > 30x high growth or pricey."
+  },
+  "PEG Fwd": {
+    "label": "PEG Fwd",
+    "category": "Valuation",
+    "description": "Forward P/E divided by expected earnings growth rate — adjusts P/E for growth.",
+    "ranges": "< 1.0 cheap for growth · 1.0–1.5 fair · > 2.0 pricey vs. expected growth."
+  },
+  "ROIC (LTM / 5y)": {
+    "label": "ROIC (LTM / 5y)",
+    "category": "Quality",
+    "description": "Return on Invested Capital (NOPAT / Invested Capital) — how efficiently the business compounds all debt + equity.",
+    "ranges": ">= 20% both LTM & 5y avg = Greenblatt Pass · 10–20% decent · < 10% weak. Watch if LTM < 5y avg."
+  },
+  "ROE": {
+    "label": "ROE",
+    "category": "Quality",
+    "description": "Return on Equity (Net Income / Shareholders' Equity) — return earned on owners' equity.",
+    "ranges": ">= 15% strong (MSCI Pass with healthy debt) · 10–15% average · < 10% weak."
+  },
+  "Gross Margin": {
+    "label": "Gross Margin",
+    "category": "Quality",
+    "description": "(Revenue - Cost of Goods Sold) / Revenue — core pricing power before operating overhead.",
+    "ranges": ">= 40% strong (AQR pillar) · 25–40% moderate · < 25% thin / commodity-like."
+  },
+  "Rev CAGR (5y)": {
+    "label": "Rev CAGR (5y)",
+    "category": "Quality",
+    "description": "Compound Annual Growth Rate of revenue over the past 5 years.",
+    "ranges": "> 10% strong · 0–10% steady (AQR requires > 0%) · < 0% shrinking."
+  },
+  "Avg EPS Growth (5y)": {
+    "label": "Avg EPS Growth (5y)",
+    "category": "Quality",
+    "description": "Average annual diluted Earnings Per Share growth over 5 years.",
+    "ranges": "> 10% strong · 0–10% positive (AQR requires > 0%) · < 0% declining."
+  },
+  "FCF / Net Income": {
+    "label": "FCF / Net Income",
+    "category": "Quality",
+    "description": "Cash conversion ratio — share of reported accounting profit that turns into real Free Cash Flow.",
+    "ranges": ">= 0.80 high-quality earnings (AQR pillar) · 0.5–0.8 moderate · < 0.5 cash-heavy."
+  },
+  "Buyback Yield": {
+    "label": "Buyback Yield",
+    "category": "Quality",
+    "description": "Net share repurchases divided by Market Cap (negative means net share dilution).",
+    "ranges": ">= 0% shareholder-friendly (AQR Pass) · -2% to 0% mild dilution · < -2% heavy dilution."
+  },
+  "Piotroski F-Score": {
+    "label": "Piotroski F-Score",
+    "category": "Health",
+    "description": "0–9 academic score measuring year-over-year improvement in profitability, cash flow, leverage, and efficiency.",
+    "ranges": "7–9 strong (AAI health pass) · 4–6 neutral · 0–3 deteriorating."
+  },
+  "Altman Z-Score": {
+    "label": "Altman Z-Score",
+    "category": "Health",
+    "description": "Academic bankruptcy-risk model combining working capital, retained earnings, EBIT, market value, and sales.",
+    "ranges": ">= 3.0 safe zone (AAI pass) · 1.81–3.0 grey zone · < 1.81 distress risk (forces Weak health)."
+  },
+  "Beneish M-Score": {
+    "label": "Beneish M-Score",
+    "category": "Health",
+    "description": "Forensic accounting score flagging earnings-manipulation patterns (receivables, accruals, margins, leverage).",
+    "ranges": "<= -1.78 clean (AAI pass) · > -1.78 yellow flag to review accounting (not proof of fraud)."
+  },
+  "Debt / Capital": {
+    "label": "Debt / Capital",
+    "category": "Health",
+    "description": "Total Debt divided by (Total Debt + Market Cap) — leverage relative to total firm value.",
+    "ranges": "< 30% conservative · 30–60% manageable · > 60% leveraged (fails MSCI lens)."
+  },
+  "Beta (5y)": {
+    "label": "Beta (5y)",
+    "category": "Health",
+    "description": "5-year stock price volatility relative to the overall market (S&P 500 = 1.0).",
+    "ranges": "< 0.8 defensive · 0.8–1.2 market-like · > 1.3 higher volatility."
+  },
+  "Health Label": {
+    "label": "Health Label",
+    "category": "Health",
+    "description": "Composite financial-health tier (InvestingPro label in Pro; transparent 0–100 score in Free).",
+    "ranges": "Great / Good = healthy · Fair = average · Weak = elevated risk."
+  },
+  "Market Cap": {
+    "label": "Market Cap",
+    "category": "Size",
+    "description": "Total market value of all outstanding shares (Share Price x Shares Outstanding).",
+    "ranges": "< $2B small-cap · $2B–$10B mid-cap · > $10B large-cap."
+  }
+}

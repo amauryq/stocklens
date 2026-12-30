@@ -99,6 +99,7 @@ class MarketDataClient:
             "quoteType",
             "sector",
             "industry",
+            "longBusinessSummary",
             "currentPrice",
             "regularMarketPrice",
             "previousClose",

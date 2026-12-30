@@ -256,7 +256,7 @@ def main():
     )
     print(f"HTML report generated: {html_path}", flush=True)
 
-    # Persist latest evaluated Free run snapshot for instant `make compare`
+    # Persist latest evaluated Free run snapshot + company profile cache for Pro & Compare enrichment
     snapshot_path = Path(args.cache_dir) / "latest_free_run.json"
     snapshot_path.parent.mkdir(parents=True, exist_ok=True)
     snapshot_path.write_text(
@@ -271,6 +271,28 @@ def main():
         ),
         encoding="utf-8",
     )
+
+    profiles_path = Path(args.cache_dir) / "company_profiles.json"
+    profiles: dict[str, dict[str, str]] = {}
+    if profiles_path.exists():
+        try:
+            profiles = json.loads(profiles_path.read_text(encoding="utf-8"))
+        except Exception:
+            profiles = {}
+    for r in rows:
+        tk = str(r.get("Ticker") or "").strip().upper()
+        if not tk:
+            continue
+        entry = profiles.get(tk, {})
+        if r.get("_sector"):
+            entry["sector"] = str(r["_sector"])
+        if r.get("_industry"):
+            entry["industry"] = str(r["_industry"])
+        if r.get("_summary"):
+            entry["summary"] = str(r["_summary"])
+        if entry:
+            profiles[tk] = entry
+    profiles_path.write_text(json.dumps(profiles, indent=2), encoding="utf-8")
 
     need_xlsx = args.save_xlsx or args.with_aai_outputs or (args.from_benchmark is not None)
     if need_xlsx:
