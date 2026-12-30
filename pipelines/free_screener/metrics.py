@@ -804,4 +804,6 @@ def compute_company_metrics(
         "_analyst_target": info.get("targetMeanPrice"),
         "_cik": cik,
         "_sector": info.get("sector"),
+        "_industry": info.get("industry"),
+        "_summary": info.get("longBusinessSummary"),
     }

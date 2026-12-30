@@ -4,10 +4,12 @@ Self-contained interactive HTML report generator for StockLens.
 
 Generates three consistent, zero-dependency offline HTML reports:
   1) outputs/free-<YYYY-MM-DD_HH-MM-SS>.html     — Autonomous Free Screener (SEC EDGAR + yfinance)
-  2) outputs/pro-<YYYY-MM-DD_HH-MM-SS>.html      — InvestingPro export / Google Sheet via canonical AAI motor
+  2) outputs/<source_stem>.html                  — InvestingPro export / Google Sheet via canonical AAI motor
   3) outputs/compare-<YYYY-MM-DD_HH-MM-SS>.html  — Side-by-side Free vs. InvestingPro comparison
 """
 import html
+import json
+import re
 import statistics
 from collections import Counter
 from pathlib import Path
@@ -53,6 +55,26 @@ ALERT_EN = {
 }
 
 
+def _load_metric_help() -> dict[str, dict[str, str]]:
+    p = Path(__file__).resolve().parent / "metric_definitions.json"
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+METRIC_HELP: dict[str, dict[str, str]] = _load_metric_help()
+
+_METRIC_KEY_ALIAS = {
+    "Analyst Label": "Analyst Targets",
+    "ROIC (LTM)": "ROIC (LTM / 5y)",
+    "ROIC (5y Avg)": "ROIC (LTM / 5y)",
+    "EPS Growth (5y)": "Avg EPS Growth (5y)",
+}
+
+
 def _esc(val: Any) -> str:
     return html.escape(str(val if val is not None else ""))
 
@@ -77,6 +99,72 @@ def _fmt_mcap_b(v: float | None) -> str:
     return f"${v / 1e9:,.1f}B"
 
 
+def _short_summary(text: str | None, max_len: int = 280) -> str:
+    """Trims a business description cleanly to 1-2 sentences within max_len chars."""
+    if not text:
+        return ""
+    cleaned = " ".join(str(text).split())
+    if len(cleaned) <= max_len:
+        return cleaned
+    sentences = re.split(r"(?<=[.!?])\s+", cleaned)
+    out = ""
+    for s in sentences:
+        if not out:
+            out = s
+        elif len(out) + 1 + len(s) <= max_len:
+            out += " " + s
+        else:
+            break
+    if len(out) > max_len:
+        out = out[: max_len - 1].rsplit(" ", 1)[0] + "…"
+    return out
+
+
+def _company_profile_html(row: dict[str, Any]) -> str:
+    sector = str(row.get("_sector") or "").strip()
+    industry = str(row.get("_industry") or "").strip()
+    summary = _short_summary(row.get("_summary"))
+    if not sector and not industry and not summary:
+        return ""
+    meta_parts = [p for p in (sector, industry) if p]
+    badge = (
+        f'<span class="profile-sector">{_esc(" · ".join(meta_parts))}</span>'
+        if meta_parts
+        else ""
+    )
+    sum_html = f'<p class="profile-summary">{_esc(summary)}</p>' if summary else ""
+    return f'<div class="profile-box">{badge}{sum_html}</div>'
+
+
+def _metric_label_html(label: str, help_key: str | None = None) -> str:
+    key = help_key or _METRIC_KEY_ALIAS.get(label, label)
+    info = METRIC_HELP.get(key)
+    if not info:
+        return _esc(label)
+    title = info.get("label", label)
+    desc = info.get("description", "")
+    rng = info.get("ranges", "")
+    return (
+        f'<span class="m-lbl">{_esc(label)}'
+        f'<span class="tip" tabindex="0" aria-label="About {_esc(label)}">?'
+        f'<span class="tip-box"><strong>{_esc(title)}</strong><br/>'
+        f'{_esc(desc)}<span class="tip-rng"><strong>Ranges:</strong> {_esc(rng)}</span>'
+        f"</span></span></span>"
+    )
+
+
+def _metric_glossary_rows_html() -> str:
+    rows = []
+    for info in METRIC_HELP.values():
+        rows.append(
+            f"<tr><td><strong>{_esc(info.get('label', ''))}</strong></td>"
+            f'<td><span class="pill pill-blue">{_esc(info.get("category", ""))}</span></td>'
+            f"<td>{_esc(info.get('description', ''))}</td>"
+            f"<td>{_esc(info.get('ranges', ''))}</td></tr>"
+        )
+    return "".join(rows)
+
+
 def _investingpro_url(row: dict[str, Any]) -> str | None:
     ft = str(row.get("Full Ticker") or "").strip()
     if ft and ":" in ft:
@@ -91,15 +179,35 @@ def _edgar_url(row: dict[str, Any]) -> str | None:
     return None
 
 
-def _ticker_link_html(row: dict[str, Any], source_kind: str = "free") -> str:
+def _tradingview_url(row: dict[str, Any]) -> str:
+    tk = str(row.get("Ticker") or "").strip().upper()
+    ft = str(row.get("Full Ticker") or "").strip()
+    exch_map = {
+        "NASDAQGS": "NASDAQ",
+        "NASDAQGM": "NASDAQ",
+        "NASDAQCM": "NASDAQ",
+        "NASDAQ": "NASDAQ",
+        "NMS": "NASDAQ",
+        "NGM": "NASDAQ",
+        "NCM": "NASDAQ",
+        "NYSE": "NYSE",
+        "NYQ": "NYSE",
+        "NYSEAM": "AMEX",
+        "AMEX": "AMEX",
+        "ASE": "AMEX",
+    }
+    if ":" in ft:
+        exch_raw, sym = ft.split(":", 1)
+        tv_exch = exch_map.get(exch_raw.strip().upper())
+        if tv_exch:
+            return f"https://www.tradingview.com/chart/?symbol={tv_exch}:{sym.strip().upper()}"
+    return f"https://www.tradingview.com/chart/?symbol={tk}"
+
+
+def _ticker_link_html(row: dict[str, Any]) -> str:
     tk = str(row.get("Ticker") or "")
     ip_url = _investingpro_url(row)
     yf_url = f"https://finance.yahoo.com/quote/{tk.replace('.', '-')}"
-    if source_kind == "pro" and ip_url:
-        return (
-            f'<a class="tk-link" href="{_esc(ip_url)}" target="_blank" rel="noopener noreferrer" '
-            f'title="Open {_esc(tk)} on InvestingPro"><strong>{_esc(tk)}</strong></a>'
-        )
     if ip_url:
         return (
             f'<a class="tk-link" href="{_esc(ip_url)}" target="_blank" rel="noopener noreferrer" '
@@ -111,13 +219,13 @@ def _ticker_link_html(row: dict[str, Any], source_kind: str = "free") -> str:
     )
 
 
+def _company_cell_html(nm: str, sector: str) -> str:
+    sec_html = f'<div class="sec-sub">{_esc(sector)}</div>' if sector else ""
+    return f'<div class="co-name">{_esc(nm)}</div>{sec_html}'
+
+
 def _fv_status(upside: float | None) -> tuple[str, str, float]:
-    """
-    InvestingPro-style Fair Value classification & gauge position (0..100, left=Undervalued green, right=Overvalued red):
-      - upside >= +20%  -> Undervalued (green)
-      - upside <= -20%  -> Overvalued (red)
-      - otherwise       -> Fair (amber)
-    """
+    """InvestingPro-style Fair Value label & gauge pointer position (0=left green, 100=right red)."""
     if upside is None:
         return "N/A", "fv-na", 50.0
     if upside >= 0.20:
@@ -126,7 +234,6 @@ def _fv_status(upside: float | None) -> tuple[str, str, float]:
         label, cls = "Overvalued", "fv-over"
     else:
         label, cls = "Fair", "fv-fair"
-    # Map upside [+0.50 .. -0.50] -> [5% .. 95%] along green -> amber -> red bar
     pos = max(5.0, min(95.0, 50.0 - (upside * 90.0)))
     return label, cls, pos
 
@@ -137,7 +244,6 @@ def _fv_gauge_html(
     spread: float | None = None,
     show_spread: bool = False,
 ) -> str:
-    """Renders an InvestingPro-style Fair Value cell with $/%, status label, and gradient gauge bar."""
     if fv is None or upside is None:
         return '<span class="muted">N/A</span>'
     label, cls, pos = _fv_status(upside)
@@ -225,14 +331,78 @@ def _lens_pill(raw_lens: str, label: str) -> str:
     return f'<span class="pill {cls}">{_esc(label)}: {_esc(en)}</span>'
 
 
-def _metric_dd_cls(ev: dict[str, Any], col_name: str, extra_amb: bool = False) -> str:
-    reds = ev.get("reds") or set()
-    amb = ev.get("amb") or set()
-    if col_name in reds:
-        return " class=\"num-neg\""
-    if col_name in amb or extra_amb:
-        return " class=\"num-warn\""
+def _metric_range_class(col: str, val: Any, row: dict[str, Any] | None = None, upside: float | None = None) -> str:
+    """Returns 'num-pos' (green), 'num-warn' (yellow/amber), or 'num-neg' (red) based on target ranges."""
+    if col == "Fair Value":
+        if upside is None and row:
+            p, fv = row.get("Price, Current"), row.get("Fair Value")
+            if p and fv and p > 0:
+                upside = (fv - p) / p
+        if upside is None:
+            return ""
+        return "num-pos" if upside >= 0.20 else ("num-neg" if upside <= -0.20 else "num-warn")
+    if val is None:
+        return ""
+    if col == "Fair Value Label (Analyst Targets)":
+        low = str(val).strip().lower()
+        if low in ("bargain", "undervalued"):
+            return "num-pos"
+        if low == "overvalued":
+            return "num-neg"
+        return "num-warn"
+    if col == "Overall Health Label":
+        low = str(val).strip().lower()
+        if low in ("excellent", "great", "good"):
+            return "num-pos"
+        if low in ("weak", "poor"):
+            return "num-neg"
+        return "num-warn"
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return ""
+    if col == "EV / EBIT":
+        return "num-pos" if (0 < v <= 10.0) else ("num-neg" if (v <= 0 or v >= 20.0) else "num-warn")
+    if col == "Free Cash Flow Yield":
+        return "num-pos" if v >= 0.04 else ("num-neg" if v <= 0.02 else "num-warn")
+    if col == "P/E Ratio":
+        return "num-pos" if (0 < v <= 15.0) else ("num-neg" if (v <= 0 or v > 30.0) else "num-warn")
+    if col == "PEG Ratio Fwd":
+        return "num-pos" if (0 < v <= 1.0) else ("num-neg" if (v <= 0 or v > 2.0) else "num-warn")
+    if col == "Return on Invested Capital":
+        if v < 0.10:
+            return "num-neg"
+        if row and row.get("Avg Return on Invested Capital (5y)") is not None and v < row["Avg Return on Invested Capital (5y)"]:
+            return "num-warn"
+        return "num-pos" if v >= 0.20 else "num-warn"
+    if col == "Avg Return on Invested Capital (5y)":
+        return "num-pos" if v >= 0.20 else ("num-neg" if v < 0.10 else "num-warn")
+    if col == "Return on Equity":
+        return "num-pos" if v >= 0.15 else ("num-neg" if v < 0.10 else "num-warn")
+    if col == "Gross Profit Margin":
+        return "num-pos" if v >= 0.40 else ("num-neg" if v < 0.25 else "num-warn")
+    if col in ("Revenue CAGR (5y)", "Avg EPS Growth (5y)"):
+        return "num-pos" if v >= 0.10 else ("num-neg" if v < 0.0 else "num-warn")
+    if col == "FCF / Net Income":
+        return "num-pos" if v >= 0.80 else ("num-neg" if v < 0.50 else "num-warn")
+    if col == "Buyback Yield":
+        return "num-pos" if v >= 0.0 else ("num-neg" if v < -0.02 else "num-warn")
+    if col == "Piotroski Score":
+        return "num-pos" if v >= 7.0 else ("num-neg" if v <= 3.0 else "num-warn")
+    if col == "Altman Z-Score":
+        return "num-pos" if v >= 3.0 else ("num-neg" if v < 1.81 else "num-warn")
+    if col == "Beneish M-Score":
+        return "num-pos" if v <= -1.78 else ("num-neg" if v > -1.0 else "num-warn")
+    if col == "Total Debt / Total Capital":
+        return "num-pos" if v <= 0.30 else ("num-neg" if v > 0.60 else "num-warn")
+    if col == "Beta (5 Year)":
+        return "num-pos" if v <= 1.0 else ("num-neg" if v > 1.3 else "num-warn")
     return ""
+
+
+def _dd_cls(col: str, row: dict[str, Any], upside: float | None = None) -> str:
+    cls = _metric_range_class(col, row.get(col), row=row, upside=upside)
+    return f' class="{cls}"' if cls else ""
 
 
 def _fv_cards_html(bd: dict[str, float | None] | None) -> str:
@@ -280,6 +450,7 @@ def _detail_panel_html(row: dict[str, Any], ev: dict[str, Any], col_count: int, 
     )
 
     ip_url = _investingpro_url(row)
+    tv_url = _tradingview_url(row)
     yf_url = f"https://finance.yahoo.com/quote/{tk.replace('.', '-')}"
     edgar_url = _edgar_url(row)
 
@@ -290,6 +461,9 @@ def _detail_panel_html(row: dict[str, Any], ev: dict[str, Any], col_count: int, 
             f"InvestingPro ({_esc(row.get('Full Ticker'))}) ↗</a>"
         )
     links.append(
+        f'<a class="ext-btn" href="{_esc(tv_url)}" target="_blank" rel="noopener noreferrer">TradingView Chart ↗</a>'
+    )
+    links.append(
         f'<a class="ext-btn" href="{_esc(yf_url)}" target="_blank" rel="noopener noreferrer">Yahoo Finance ↗</a>'
     )
     if edgar_url:
@@ -298,9 +472,12 @@ def _detail_panel_html(row: dict[str, Any], ev: dict[str, Any], col_count: int, 
             f'SEC EDGAR (CIK {_esc(row["_cik"])}) ↗</a>'
         )
 
-    alert_html = ""
-    if alerts:
-        alert_html = f'<div class="alert-bar">⚠️ <strong>Alerts:</strong> {_esc(" · ".join(alerts))}</div>'
+    profile_html = _company_profile_html(row)
+    alert_html = (
+        f'<div class="alert-bar">⚠️ <strong>Alerts:</strong> {_esc(" · ".join(alerts))}</div>'
+        if alerts
+        else ""
+    )
 
     analyst_val = (
         f"{_fmt_price(row.get('_analyst_target'))} · {row.get('Fair Value Label (Analyst Targets)') or 'N/A'}"
@@ -318,62 +495,59 @@ def _detail_panel_html(row: dict[str, Any], ev: dict[str, Any], col_count: int, 
         else ""
     )
 
-    n_cal = ev.get("n_cal", 0)
-    n_sal = ev.get("n_sal", 0)
-    n_val = ev.get("n_val", 0)
-    v_c = ev.get("v_c", 0)
-
     return f"""
     <tr class="detail-row" hidden>
       <td colspan="{col_count}">
         <div class="detail-card">
+          {profile_html}
           {alert_html}
           <div class="tribunal-grid">
             <div class="tribunal-box">
               <div class="tribunal-hdr">
-                <span>Valuation · {n_val} for / {v_c} against</span>
+                <span>Valuation · {ev.get('n_val', 0)} for / {ev.get('v_c', 0)} against</span>
                 <span class="pill {_price_pill_class(pr_lbl)}">{_esc(pr_lbl)}</span>
               </div>
               <dl class="kv-list">
-                <div><dt>Price</dt><dd>{_esc(_fmt_price(row.get('Price, Current')))}</dd></div>
-                <div><dt>Fair Value</dt><dd{' class="num-neg"' if ev.get('up_red') else ''}>{_esc(_fmt_price(row.get('Fair Value')))} ({_esc(up_s)})</dd></div>
-                <div><dt>Analyst Targets</dt><dd>{_esc(analyst_val)}</dd></div>
-                <div><dt>EV / EBIT</dt><dd{_metric_dd_cls(ev, 'EV / EBIT')}>{_esc(_fmt_num(row.get('EV / EBIT'), 1))}x</dd></div>
-                <div><dt>FCF Yield</dt><dd{_metric_dd_cls(ev, 'Free Cash Flow Yield')}>{_esc(_fmt_pct(row.get('Free Cash Flow Yield')))}</dd></div>
-                <div><dt>P/E · PEG Fwd</dt><dd>{_esc(_fmt_num(row.get('P/E Ratio'), 1))}x · {_esc(_fmt_num(row.get('PEG Ratio Fwd'), 2))}</dd></div>
+                <div><dt>{_metric_label_html('Price')}</dt><dd>{_esc(_fmt_price(row.get('Price, Current')))}</dd></div>
+                <div><dt>{_metric_label_html('Fair Value')}</dt><dd{_dd_cls('Fair Value', row, upside=ev.get('upside'))}>{_esc(_fmt_price(row.get('Fair Value')))} ({_esc(up_s)})</dd></div>
+                <div><dt>{_metric_label_html('Analyst Targets')}</dt><dd{_dd_cls('Fair Value Label (Analyst Targets)', row)}>{_esc(analyst_val)}</dd></div>
+                <div><dt>{_metric_label_html('EV / EBIT')}</dt><dd{_dd_cls('EV / EBIT', row)}>{_esc(_fmt_num(row.get('EV / EBIT'), 1))}x</dd></div>
+                <div><dt>{_metric_label_html('FCF Yield')}</dt><dd{_dd_cls('Free Cash Flow Yield', row)}>{_esc(_fmt_pct(row.get('Free Cash Flow Yield')))}</dd></div>
+                <div><dt>{_metric_label_html('P/E Ratio')}</dt><dd{_dd_cls('P/E Ratio', row)}>{_esc(_fmt_num(row.get('P/E Ratio'), 1))}x</dd></div>
+                <div><dt>{_metric_label_html('PEG Fwd')}</dt><dd{_dd_cls('PEG Ratio Fwd', row)}>{_esc(_fmt_num(row.get('PEG Ratio Fwd'), 2))}</dd></div>
               </dl>
               {fv_breakdown_html}
             </div>
             <div class="tribunal-box">
               <div class="tribunal-hdr">
-                <span>Quality · {n_cal}/3 lenses</span>
+                <span>Quality · {ev.get('n_cal', 0)}/3 lenses</span>
                 <span class="pill pill-blue">{_esc(q_lbl)}</span>
               </div>
               <div class="lens-row">{lens_html}</div>
               {moat_badge}
               <dl class="kv-list">
-                <div><dt>ROIC (LTM / 5y)</dt><dd{_metric_dd_cls(ev, 'Return on Invested Capital', extra_amb=roic_erosion)}>{_esc(_fmt_pct(r_now))} / {_esc(_fmt_pct(r_5y))}</dd></div>
-                <div><dt>ROE</dt><dd{_metric_dd_cls(ev, 'Return on Equity')}>{_esc(_fmt_pct(row.get('Return on Equity')))}</dd></div>
-                <div><dt>Gross Margin</dt><dd>{_esc(_fmt_pct(row.get('Gross Profit Margin')))}</dd></div>
-                <div><dt>Rev CAGR (5y)</dt><dd{_metric_dd_cls(ev, 'Revenue CAGR (5y)')}>{_esc(_fmt_pct(row.get('Revenue CAGR (5y)')))}</dd></div>
-                <div><dt>Avg EPS Growth (5y)</dt><dd{_metric_dd_cls(ev, 'Avg EPS Growth (5y)')}>{_esc(_fmt_pct(row.get('Avg EPS Growth (5y)')))}</dd></div>
-                <div><dt>FCF / Net Income</dt><dd{_metric_dd_cls(ev, 'FCF / Net Income')}>{_esc(_fmt_num(row.get('FCF / Net Income'), 2))}</dd></div>
-                <div><dt>Buyback Yield</dt><dd{_metric_dd_cls(ev, 'Buyback Yield')}>{_esc(_fmt_pct(row.get('Buyback Yield')))}</dd></div>
+                <div><dt>{_metric_label_html('ROIC (LTM / 5y)')}</dt><dd><span class="{_metric_range_class('Return on Invested Capital', r_now, row=row)}">{_esc(_fmt_pct(r_now))}</span> / <span class="{_metric_range_class('Avg Return on Invested Capital (5y)', r_5y, row=row)}">{_esc(_fmt_pct(r_5y))}</span></dd></div>
+                <div><dt>{_metric_label_html('ROE')}</dt><dd{_dd_cls('Return on Equity', row)}>{_esc(_fmt_pct(row.get('Return on Equity')))}</dd></div>
+                <div><dt>{_metric_label_html('Gross Margin')}</dt><dd{_dd_cls('Gross Profit Margin', row)}>{_esc(_fmt_pct(row.get('Gross Profit Margin')))}</dd></div>
+                <div><dt>{_metric_label_html('Rev CAGR (5y)')}</dt><dd{_dd_cls('Revenue CAGR (5y)', row)}>{_esc(_fmt_pct(row.get('Revenue CAGR (5y)')))}</dd></div>
+                <div><dt>{_metric_label_html('Avg EPS Growth (5y)')}</dt><dd{_dd_cls('Avg EPS Growth (5y)', row)}>{_esc(_fmt_pct(row.get('Avg EPS Growth (5y)')))}</dd></div>
+                <div><dt>{_metric_label_html('FCF / Net Income')}</dt><dd{_dd_cls('FCF / Net Income', row)}>{_esc(_fmt_num(row.get('FCF / Net Income'), 2))}</dd></div>
+                <div><dt>{_metric_label_html('Buyback Yield')}</dt><dd{_dd_cls('Buyback Yield', row)}>{_esc(_fmt_pct(row.get('Buyback Yield')))}</dd></div>
               </dl>
             </div>
             <div class="tribunal-box">
               <div class="tribunal-hdr">
-                <span>Financial Health · {n_sal}/3 signals</span>
+                <span>Financial Health · {ev.get('n_sal', 0)}/3 signals</span>
                 <span class="pill {_health_pill_class(hl_lbl)}">{_esc(hl_lbl)}</span>
               </div>
               <dl class="kv-list">
-                <div><dt>Piotroski F-Score</dt><dd{_metric_dd_cls(ev, 'Piotroski Score')}>{_esc(pio)}</dd></div>
-                <div><dt>Altman Z-Score</dt><dd{_metric_dd_cls(ev, 'Altman Z-Score')}>{_esc(_fmt_num(row.get('Altman Z-Score'), 2))}</dd></div>
-                <div><dt>Beneish M-Score</dt><dd{_metric_dd_cls(ev, 'Beneish M-Score')}>{_esc(_fmt_num(row.get('Beneish M-Score'), 2))}</dd></div>
-                <div><dt>Debt / Capital</dt><dd{_metric_dd_cls(ev, 'Total Debt / Total Capital')}>{_esc(_fmt_pct(row.get('Total Debt / Total Capital')))}</dd></div>
-                <div><dt>Beta (5y)</dt><dd>{_esc(_fmt_num(row.get('Beta (5 Year)'), 2))}</dd></div>
-                <div><dt>Health Label</dt><dd>{_esc(row.get('Overall Health Label') or 'N/A')}</dd></div>
-                <div><dt>Market Cap</dt><dd>{_esc(_fmt_mcap_b(row.get('Market Cap (Adjusted)')))}</dd></div>
+                <div><dt>{_metric_label_html('Piotroski F-Score')}</dt><dd{_dd_cls('Piotroski Score', row)}>{_esc(pio)}</dd></div>
+                <div><dt>{_metric_label_html('Altman Z-Score')}</dt><dd{_dd_cls('Altman Z-Score', row)}>{_esc(_fmt_num(row.get('Altman Z-Score'), 2))}</dd></div>
+                <div><dt>{_metric_label_html('Beneish M-Score')}</dt><dd{_dd_cls('Beneish M-Score', row)}>{_esc(_fmt_num(row.get('Beneish M-Score'), 2))}</dd></div>
+                <div><dt>{_metric_label_html('Debt / Capital')}</dt><dd{_dd_cls('Total Debt / Total Capital', row)}>{_esc(_fmt_pct(row.get('Total Debt / Total Capital')))}</dd></div>
+                <div><dt>{_metric_label_html('Beta (5y)')}</dt><dd{_dd_cls('Beta (5 Year)', row)}>{_esc(_fmt_num(row.get('Beta (5 Year)'), 2))}</dd></div>
+                <div><dt>{_metric_label_html('Health Label')}</dt><dd{_dd_cls('Overall Health Label', row)}>{_esc(row.get('Overall Health Label') or 'N/A')}</dd></div>
+                <div><dt>{_metric_label_html('Market Cap')}</dt><dd>{_esc(_fmt_mcap_b(row.get('Market Cap (Adjusted)')))}</dd></div>
               </dl>
             </div>
           </div>
@@ -397,31 +571,45 @@ def _alerts_cell_html(alerts: list[str]) -> str:
     return " ".join(pills)
 
 
+def _row_filter_tags(ev: dict[str, Any], alerts: list[str]) -> str:
+    tags = []
+    up = ev.get("upside")
+    if up is not None and up >= 0.20:
+        tags.append("undervalued")
+    if ev.get("salud") == "EXCELENTE":
+        tags.append("clean")
+    if not alerts:
+        tags.append("noalerts")
+    return " ".join(tags)
+
+
 def _build_deep_dive_rows(items: list[tuple[dict[str, Any], dict[str, Any]]], source_kind: str = "free") -> str:
     rows_html = []
     for idx, (row, ev) in enumerate(items, start=1):
         tk = str(row.get("Ticker") or "")
         nm = str(row.get("Name") or tk).strip()
+        sector = str(row.get("_sector") or "").strip()
+        industry = str(row.get("_industry") or "").strip()
         hlth = HEALTH_EN.get(ev["salud"], ev["salud"])
         pr_lbl = PRICE_EN.get(ev["precio"], ev["precio"])
         up = ev.get("upside")
+        price = row.get("Price, Current")
+        fv = row.get("Fair Value")
         alerts = _translate_alerts(row, ev)
-        fv_html = _fv_gauge_html(
-            row.get("Fair Value"),
-            up,
-            spread=row.get("_fv_spread"),
-            show_spread=(source_kind == "free"),
-        )
-        search_txt = f"{tk} {nm} {' '.join(alerts)}".lower()
+        fv_html = _fv_gauge_html(fv, up, spread=row.get("_fv_spread"), show_spread=(source_kind == "free"))
+        search_txt = f"{tk} {nm} {sector} {industry} {' '.join(alerts)}".lower()
+        tags = _row_filter_tags(ev, alerts)
         rows_html.append(
             f"""
-    <tr class="summary-row" data-search="{_esc(search_txt)}" tabindex="0" role="button" aria-expanded="false">
+    <tr class="summary-row" data-search="{_esc(search_txt)}" data-sector="{_esc(sector)}" data-filter="{_esc(tags)}"
+        data-idx="{idx}" data-score="{ev['punt']}" data-price="{_sort_val(price)}" data-fv="{_sort_val(fv)}"
+        data-upside="{_sort_val(up)}" data-name="{_esc(nm.lower())}" tabindex="0" role="button" aria-expanded="false">
       <td class="num col-idx" data-sort="{idx}"><span class="chev">▸</span> {idx}</td>
-      <td class="col-tk" data-sort="{_esc(tk)}">{_ticker_link_html(row, source_kind=source_kind)}</td>
-      <td class="col-name" data-sort="{_esc(nm.lower())}">{_esc(nm)}</td>
+      <td class="col-tk" data-sort="{_esc(tk)}">{_ticker_link_html(row)}</td>
+      <td class="col-name" data-sort="{_esc(nm.lower())}">{_company_cell_html(nm, sector)}</td>
       <td class="num" data-sort="{ev['punt']}"><strong>{ev['punt']}/10</strong></td>
-      <td class="num" data-sort="{_sort_val(row.get('Price, Current'))}">{_esc(_fmt_price(row.get('Price, Current')))}</td>
-      <td class="col-fv" data-sort="{_sort_val(up)}">{fv_html}</td>
+      <td class="num" data-sort="{_sort_val(price)}">{_esc(_fmt_price(price))}</td>
+      <td class="col-fv" data-sort="{_sort_val(fv)}">{fv_html}</td>
       <td data-sort="{_esc(pr_lbl)}"><span class="pill {_price_pill_class(pr_lbl)}">{_esc(pr_lbl)}</span></td>
       <td data-sort="{_esc(hlth)}"><span class="pill {_health_pill_class(hlth)}">{_esc(hlth)}</span></td>
       <td class="col-notes" data-sort="{_esc(' '.join(alerts))}">{_alerts_cell_html(alerts)}</td>
@@ -436,27 +624,30 @@ def _build_watchlist_rows(items: list[tuple[dict[str, Any], dict[str, Any]]], so
     for idx, (row, ev) in enumerate(items, start=1):
         tk = str(row.get("Ticker") or "")
         nm = str(row.get("Name") or tk).strip()
+        sector = str(row.get("_sector") or "").strip()
+        industry = str(row.get("_industry") or "").strip()
         pr_lbl = PRICE_EN.get(ev["precio"], ev["precio"])
         hlth = HEALTH_EN.get(ev["salud"], ev["salud"])
         up = ev.get("upside")
+        price = row.get("Price, Current")
+        fv = row.get("Fair Value")
         mcap = row.get("Market Cap (Adjusted)")
-        fv_html = _fv_gauge_html(
-            row.get("Fair Value"),
-            up,
-            spread=row.get("_fv_spread"),
-            show_spread=(source_kind == "free"),
-        )
-        search_txt = f"{tk} {nm}".lower()
+        alerts = _translate_alerts(row, ev)
+        fv_html = _fv_gauge_html(fv, up, spread=row.get("_fv_spread"), show_spread=(source_kind == "free"))
+        search_txt = f"{tk} {nm} {sector} {industry} {' '.join(alerts)}".lower()
+        tags = _row_filter_tags(ev, alerts)
         rows_html.append(
             f"""
-    <tr class="summary-row" data-search="{_esc(search_txt)}" tabindex="0" role="button" aria-expanded="false">
+    <tr class="summary-row" data-search="{_esc(search_txt)}" data-sector="{_esc(sector)}" data-filter="{_esc(tags)}"
+        data-idx="{idx}" data-score="{ev['punt']}" data-price="{_sort_val(price)}" data-fv="{_sort_val(fv)}"
+        data-upside="{_sort_val(up)}" data-name="{_esc(nm.lower())}" tabindex="0" role="button" aria-expanded="false">
       <td class="num col-idx" data-sort="{idx}"><span class="chev">▸</span> {idx}</td>
-      <td class="col-tk" data-sort="{_esc(tk)}">{_ticker_link_html(row, source_kind=source_kind)}</td>
-      <td class="col-name" data-sort="{_esc(nm.lower())}">{_esc(nm)}</td>
+      <td class="col-tk" data-sort="{_esc(tk)}">{_ticker_link_html(row)}</td>
+      <td class="col-name" data-sort="{_esc(nm.lower())}">{_company_cell_html(nm, sector)}</td>
       <td class="num" data-sort="{_sort_val(mcap)}">{_esc(_fmt_mcap_b(mcap))}</td>
       <td class="num" data-sort="{ev['punt']}">{ev['punt']}/10</td>
-      <td class="num" data-sort="{_sort_val(row.get('Price, Current'))}">{_esc(_fmt_price(row.get('Price, Current')))}</td>
-      <td class="col-fv" data-sort="{_sort_val(up)}">{fv_html}</td>
+      <td class="num" data-sort="{_sort_val(price)}">{_esc(_fmt_price(price))}</td>
+      <td class="col-fv" data-sort="{_sort_val(fv)}">{fv_html}</td>
       <td data-sort="{_esc(pr_lbl)}"><span class="pill {_price_pill_class(pr_lbl)}">{_esc(pr_lbl)}</span></td>
       <td data-sort="{_esc(hlth)}"><span class="pill {_health_pill_class(hlth)}">{_esc(hlth)}</span></td>
     </tr>"""
@@ -465,8 +656,17 @@ def _build_watchlist_rows(items: list[tuple[dict[str, Any], dict[str, Any]]], so
     return "\n".join(rows_html)
 
 
-_GUIDE_SECTION_HTML = """
-  <section id="tab-guide" class="guide-wrap" hidden>
+def _sector_options_html(rows: list[dict[str, Any]]) -> str:
+    sectors = sorted({str(r.get("_sector")).strip() for r in rows if r.get("_sector")})
+    opts = ['<option value="">All Sectors</option>']
+    for s in sectors:
+        opts.append(f'<option value="{_esc(s)}">{_esc(s)}</option>')
+    return "".join(opts)
+
+
+def _guide_section_html() -> str:
+    return f"""
+  <section data-tab-panel="guide" class="guide-wrap" hidden>
     <div class="guide-card">
       <h3>Philosophy — Quality First, Then Safety, Then Price</h3>
       <p>The canonical AAI 3-tribunal engine evaluates every company in strict sequence: <strong>Quality</strong> is the entry gate (without Excellent quality, a stock cannot enter Deep Dive or Watchlist), <strong>Financial Health</strong> is the safety belt (anti-bankruptcy and accounting red-flag screen), and <strong>Valuation</strong> decides whether to research immediately or wait on the Watchlist.</p>
@@ -494,6 +694,16 @@ _GUIDE_SECTION_HTML = """
         <li><strong>Inspect M-Score / health alerts:</strong> If Beneish M-Score flags, inspect revenue recognition, receivables, and cash conversion closely.</li>
         <li><strong>Circle of competence:</strong> If you don't truly understand the business, skip it — new candidates appear every run.</li>
       </ol>
+    </div>
+    <div class="guide-card">
+      <h3>Metric Reference &amp; Target Ranges</h3>
+      <p>Hover or tap any <code>?</code> icon next to a metric inside any expanded company card for a quick reminder, or browse the complete glossary below (loaded from <code>metric_definitions.json</code>):</p>
+      <div class="table-wrap">
+        <table class="cmp-table glossary-table">
+          <thead><tr><th>Metric</th><th>Category</th><th>What It Measures</th><th>Target Ranges</th></tr></thead>
+          <tbody>{_metric_glossary_rows_html()}</tbody>
+        </table>
+      </div>
     </div>
   </section>
 """
@@ -545,20 +755,20 @@ _COMMON_CSS = """
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     line-height: 1.5;
   }
-  .container { max-width: 1320px; margin: 0 auto; padding: 24px 20px 64px; }
+  .container { max-width: 1340px; margin: 0 auto; padding: 24px 20px 64px; }
   header {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
     align-items: flex-start;
     gap: 16px;
-    margin-bottom: 18px;
+    margin-bottom: 16px;
     border-bottom: 1px solid var(--border);
     padding-bottom: 16px;
   }
   .hdr-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  h1 { margin: 0 0 6px; font-size: 1.55rem; }
-  .meta { color: var(--muted); font-size: 0.9rem; margin: 0; }
+  h1 { margin: 0 0 6px; font-size: 1.5rem; }
+  .meta { color: var(--muted); font-size: 0.88rem; margin: 0; }
   .muted { color: var(--muted); }
   .warn-banner {
     background: var(--red-bg);
@@ -574,25 +784,25 @@ _COMMON_CSS = """
     align-items: stretch;
     gap: 10px;
     flex-wrap: wrap;
-    margin-bottom: 14px;
+    margin-bottom: 12px;
   }
   .funnel-stage {
     flex: 1 1 180px;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 12px 16px;
+    padding: 11px 15px;
   }
   .funnel-stage.hl { border-color: var(--green-fg); background: var(--green-bg); }
-  .funnel-stage .fn-n { font-size: 1.65rem; font-weight: 800; line-height: 1.1; }
+  .funnel-stage .fn-n { font-size: 1.55rem; font-weight: 800; line-height: 1.1; }
   .funnel-stage.hl .fn-n { color: var(--green-fg); }
-  .funnel-stage .fn-l { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 4px; }
+  .funnel-stage .fn-l { font-size: 0.76rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 4px; }
   .funnel-arrow { align-self: center; color: var(--muted); font-size: 1.3rem; font-weight: 700; }
   .kpi-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
     gap: 10px;
-    margin-bottom: 18px;
+    margin-bottom: 16px;
   }
   .kpi {
     background: var(--surface);
@@ -600,39 +810,77 @@ _COMMON_CSS = """
     border-radius: 10px;
     padding: 10px 14px;
   }
-  .kpi-label { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; }
-  .kpi-val { font-size: 1.25rem; font-weight: 700; margin-top: 2px; }
-  .kpi-sub { font-size: 0.74rem; color: var(--muted); margin-top: 2px; }
+  .kpi-label { color: var(--muted); font-size: 0.73rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  .kpi-val { font-size: 1.22rem; font-weight: 700; margin-top: 2px; }
+  .kpi-sub { font-size: 0.73rem; color: var(--muted); margin-top: 2px; }
+
+  /* Tabs Bar */
+  .tabs-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    border-bottom: 2px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+  }
+  .tab-btn {
+    padding: 8px 15px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 0.88rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .tab-btn:hover { color: var(--text); border-color: var(--accent); }
+  .tab-btn.active {
+    background: var(--blue-bg);
+    border-color: var(--accent);
+    color: var(--blue-fg);
+  }
+  .tab-cnt {
+    font-size: 0.76rem;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+  }
+  .tab-btn.active .tab-cnt { background: rgba(88, 166, 255, 0.25); color: var(--blue-fg); }
+
   .toolbar {
     position: sticky;
     top: 0;
     z-index: 20;
     background: var(--bg);
-    padding: 10px 0 14px;
+    padding: 10px 0 12px;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     border-bottom: 1px solid var(--border);
-    margin-bottom: 22px;
+    margin-bottom: 18px;
   }
-  .search-input {
-    flex: 1 1 220px;
-    padding: 8px 12px;
+  .search-input, .select-input {
+    padding: 7px 11px;
     border-radius: 8px;
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text);
-    font-size: 0.9rem;
+    font-size: 0.86rem;
   }
-  .search-input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  .search-input { flex: 1 1 200px; }
+  .search-input:focus, .select-input:focus { outline: 2px solid var(--accent); border-color: transparent; }
   .btn {
-    padding: 7px 12px;
+    padding: 7px 11px;
     border-radius: 8px;
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text);
-    font-size: 0.84rem;
+    font-size: 0.83rem;
     cursor: pointer;
     text-decoration: none;
     display: inline-flex;
@@ -644,8 +892,8 @@ _COMMON_CSS = """
   .toggle-wrap {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: 5px 10px;
+    gap: 6px;
+    padding: 6px 10px;
     border-radius: 8px;
     border: 1px solid var(--border);
     background: var(--surface);
@@ -654,18 +902,19 @@ _COMMON_CSS = """
     user-select: none;
   }
   .toggle-wrap input { accent-color: var(--accent); cursor: pointer; }
-  .card-section { margin-bottom: 36px; scroll-margin-top: 68px; }
+  .match-counter { font-size: 0.8rem; color: var(--muted); margin-left: auto; }
+  .card-section { margin-bottom: 28px; }
   .section-hdr { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 10px; margin-bottom: 10px; }
-  h2 { margin: 0 0 4px; font-size: 1.22rem; display: flex; align-items: center; gap: 8px; }
+  h2 { margin: 0 0 3px; font-size: 1.18rem; display: flex; align-items: center; gap: 8px; }
   .count-badge {
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     background: var(--surface-2);
     border: 1px solid var(--border);
     border-radius: 999px;
     padding: 1px 9px;
     color: var(--muted);
   }
-  .subtitle { margin: 0; color: var(--muted); font-size: 0.86rem; }
+  .subtitle { margin: 0; color: var(--muted); font-size: 0.85rem; }
   .list-fv-summary {
     padding: 6px 12px;
     border-radius: 8px;
@@ -673,9 +922,9 @@ _COMMON_CSS = """
     background: var(--surface);
     font-size: 0.84rem;
   }
-  .list-fv-summary.fv-under .fv-lbl-inline { color: var(--green-fg); }
-  .list-fv-summary.fv-fair .fv-lbl-inline { color: var(--amber-fg); }
-  .list-fv-summary.fv-over .fv-lbl-inline { color: var(--red-fg); }
+  .list-fv-summary.fv-under .fv-lbl-inline, .fv-under .fv-lbl-inline { color: var(--green-fg); }
+  .list-fv-summary.fv-fair .fv-lbl-inline, .fv-fair .fv-lbl-inline { color: var(--amber-fg); }
+  .list-fv-summary.fv-over .fv-lbl-inline, .fv-over .fv-lbl-inline { color: var(--red-fg); }
   .table-wrap {
     overflow-x: auto;
     border: 1px solid var(--border);
@@ -689,21 +938,25 @@ _COMMON_CSS = """
     text-align: left;
     white-space: nowrap;
   }
-  table.data-table td.col-name { white-space: normal; min-width: 185px; }
+  table.data-table td.col-name { white-space: normal; min-width: 195px; }
   table.data-table td.col-notes { white-space: normal; min-width: 150px; }
+  .co-name { font-weight: 500; }
+  .sec-sub { font-size: 0.74rem; color: var(--muted); margin-top: 1px; }
   table.data-table thead th {
     background: var(--surface-2);
     color: var(--muted);
     font-weight: 600;
-    font-size: 0.76rem;
+    font-size: 0.75rem;
     text-transform: uppercase;
     letter-spacing: 0.03em;
     user-select: none;
   }
   table.data-table thead th.sortable { cursor: pointer; }
+  table.data-table thead th.sortable::after { content: " ⇅"; font-size: 0.68rem; opacity: 0.45; }
   table.data-table thead th.sortable:hover { color: var(--text); }
-  table.data-table thead th.sort-asc::after { content: " ▲"; font-size: 0.68rem; }
-  table.data-table thead th.sort-desc::after { content: " ▼"; font-size: 0.68rem; }
+  table.data-table thead th.sortable:hover::after { opacity: 0.9; }
+  table.data-table thead th.sort-asc::after { content: " ▲"; opacity: 1; color: var(--accent); }
+  table.data-table thead th.sort-desc::after { content: " ▼"; opacity: 1; color: var(--accent); }
   .num { text-align: right !important; font-variant-numeric: tabular-nums; }
   .num-pos { color: var(--green-fg); }
   .num-neg { color: var(--red-fg); }
@@ -754,6 +1007,26 @@ _COMMON_CSS = """
 
   tr.detail-row > td { padding: 0; background: var(--bg); }
   .detail-card { padding: 16px 18px; border-bottom: 1px solid var(--border); }
+  .profile-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+  }
+  .profile-sector {
+    display: inline-block;
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--blue-fg);
+    background: var(--blue-bg);
+    padding: 2px 8px;
+    border-radius: 999px;
+    margin-bottom: 5px;
+  }
+  .profile-summary { margin: 4px 0 0; font-size: 0.85rem; color: var(--text); line-height: 1.48; white-space: normal; }
   .alert-bar {
     background: var(--amber-bg);
     color: var(--amber-fg);
@@ -789,9 +1062,51 @@ _COMMON_CSS = """
   }
   .lens-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
   .kv-list { margin: 0; display: grid; gap: 5px; font-size: 0.84rem; }
-  .kv-list > div { display: flex; justify-content: space-between; gap: 12px; }
+  .kv-list > div { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
   .kv-list dt { color: var(--muted); }
   .kv-list dd { margin: 0; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+  .m-lbl { display: inline-flex; align-items: center; gap: 5px; }
+  .tip {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 0.68rem;
+    font-weight: 700;
+    cursor: help;
+    line-height: 1;
+    flex: none;
+  }
+  .tip:hover, .tip:focus { color: var(--accent); border-color: var(--accent); outline: none; }
+  .tip-box {
+    display: none;
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 8px);
+    z-index: 60;
+    width: 280px;
+    white-space: normal;
+    text-align: left;
+    padding: 9px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.78rem;
+    font-weight: 400;
+    line-height: 1.45;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+  }
+  .tip:hover .tip-box, .tip:focus .tip-box { display: block; }
+  .tip-rng { display: block; margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--border); color: var(--muted); }
+  .glossary-table td { white-space: normal !important; vertical-align: top; }
   .sub-label { margin: 10px 0 6px; font-size: 0.76rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
   .fv-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
   .fv-chip {
@@ -832,7 +1147,7 @@ _COMMON_CSS = """
   .pill-amber { background: var(--amber-bg); color: var(--amber-fg); }
   .pill-red { background: var(--red-bg); color: var(--red-fg); }
   .pill-blue { background: var(--blue-bg); color: var(--blue-fg); }
-  .empty-msg { text-align: center; color: var(--muted); padding: 24px !important; }
+  .empty-msg { text-align: center; color: var(--muted); padding: 28px !important; white-space: normal !important; }
   .guide-wrap { display: grid; gap: 16px; margin-bottom: 28px; }
   .guide-card {
     background: var(--surface);
@@ -860,7 +1175,7 @@ _COMMON_JS = """
 
   document.querySelectorAll("tr.summary-row").forEach((row) => {
     row.addEventListener("click", (e) => {
-      if (e.target.closest("a")) return;
+      if (e.target.closest("a, .tip")) return;
       toggleRow(row);
     });
     row.addEventListener("keydown", (e) => {
@@ -871,14 +1186,16 @@ _COMMON_JS = """
     });
   });
 
+  const activePanel = () => document.querySelector("[data-tab-panel]:not([hidden])");
+
   document.getElementById("expand-all")?.addEventListener("click", () => {
-    document.querySelectorAll("tr.summary-row").forEach((row) => {
+    activePanel()?.querySelectorAll("tr.summary-row").forEach((row) => {
       if (!row.hidden) toggleRow(row, true);
     });
   });
 
   document.getElementById("collapse-all")?.addEventListener("click", () => {
-    document.querySelectorAll("tr.summary-row").forEach((row) => toggleRow(row, false));
+    activePanel()?.querySelectorAll("tr.summary-row").forEach((row) => toggleRow(row, false));
   });
 
   document.getElementById("theme-toggle")?.addEventListener("click", () => {
@@ -889,27 +1206,24 @@ _COMMON_JS = """
     document.body.classList.toggle("fv-pct-mode", e.target.checked);
   });
 
-  document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.dataset.tabBtn;
-      document.querySelectorAll("[data-tab-btn]").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      const mainSec = document.getElementById("tab-report");
-      const guideSec = document.getElementById("tab-guide");
-      if (mainSec) mainSec.hidden = target !== "report";
-      if (guideSec) guideSec.hidden = target !== "guide";
-    });
-  });
-
   let activeFilter = "all";
   const applyFilters = () => {
     const q = (document.getElementById("search-box")?.value || "").trim().toLowerCase();
+    const sec = document.getElementById("sector-filter")?.value || "";
+    const panel = activePanel();
+    let shown = 0, total = 0;
     document.querySelectorAll("tr.summary-row").forEach((row) => {
+      const inActive = panel ? panel.contains(row) : true;
       const textMatch = !q || (row.dataset.search || "").includes(q);
-      const tags = (row.dataset.filter || "").split(" ");
-      const catMatch = activeFilter === "all" || !row.dataset.filter || tags.includes(activeFilter);
-      const show = textMatch && catMatch;
+      const secMatch = !sec || (row.dataset.sector || "") === sec;
+      const tags = (row.dataset.filter || "").split(" ").filter(Boolean);
+      const catMatch = activeFilter === "all" || tags.includes(activeFilter);
+      const show = textMatch && secMatch && catMatch;
       row.hidden = !show;
+      if (inActive) {
+        total++;
+        if (show) shown++;
+      }
       const detail = row.nextElementSibling;
       if (detail && detail.classList.contains("detail-row") && !show) {
         detail.hidden = true;
@@ -917,15 +1231,70 @@ _COMMON_JS = """
         row.setAttribute("aria-expanded", "false");
       }
     });
+    const counter = document.getElementById("match-counter");
+    if (counter) {
+      counter.textContent = total > 0 ? `Showing ${shown} of ${total}` : "";
+    }
   };
 
+  document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.tabBtn;
+      document.querySelectorAll("[data-tab-btn]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.querySelectorAll("[data-tab-panel]").forEach((p) => {
+        p.hidden = p.dataset.tabPanel !== target;
+      });
+      const tb = document.getElementById("main-toolbar");
+      if (tb) tb.hidden = target === "guide";
+      applyFilters();
+    });
+  });
+
   document.getElementById("search-box")?.addEventListener("input", applyFilters);
+  document.getElementById("sector-filter")?.addEventListener("change", applyFilters);
   document.querySelectorAll("[data-filter-btn]").forEach((btn) => {
     btn.addEventListener("click", () => {
       activeFilter = btn.dataset.filterBtn || "all";
       document.querySelectorAll("[data-filter-btn]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       applyFilters();
+    });
+  });
+
+  const sortTableByKey = (table, key, dir, isStr) => {
+    const tbody = table.querySelector("tbody");
+    if (!tbody) return;
+    const pairs = [];
+    const rows = Array.from(tbody.children);
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].classList.contains("summary-row")) {
+        const next = rows[i + 1]?.classList.contains("detail-row") ? rows[i + 1] : null;
+        pairs.push([rows[i], next]);
+      }
+    }
+    pairs.sort((a, b) => {
+      const av = a[0].dataset[key] ?? "";
+      const bv = b[0].dataset[key] ?? "";
+      if (isStr) return dir === "asc" ? av.localeCompare(bv) : bv.localeCompare(av);
+      const an = av === "" ? -Infinity : Number(av);
+      const bn = bv === "" ? -Infinity : Number(bv);
+      return dir === "asc" ? an - bn : bn - an;
+    });
+    pairs.forEach(([summary, detail]) => {
+      tbody.appendChild(summary);
+      if (detail) tbody.appendChild(detail);
+    });
+  };
+
+  document.getElementById("sort-select")?.addEventListener("change", (e) => {
+    const val = e.target.value;
+    if (!val) return;
+    const [key, dir, kind] = val.split(":");
+    const isStr = kind === "str";
+    document.querySelectorAll("table.data-table").forEach((tbl) => {
+      tbl.querySelectorAll("thead th.sortable").forEach((h) => h.classList.remove("sort-asc", "sort-desc"));
+      sortTableByKey(tbl, key, dir, isStr);
     });
   });
 
@@ -967,6 +1336,8 @@ _COMMON_JS = """
       });
     });
   });
+
+  applyFilters();
 })();
 """
 
@@ -984,7 +1355,7 @@ def generate_html_report(
     missing_cols: list[str] | None = None,
     suspicious_pct_cols: list[str] | None = None,
 ) -> Path:
-    """Writes a self-contained, interactive HTML screening report (Free or InvestingPro)."""
+    """Writes a self-contained, tabbed interactive HTML screening report (Free or InvestingPro)."""
     out = Path(outpath)
     out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1021,12 +1392,12 @@ def generate_html_report(
     if missing_cols:
         warn_banners.append(
             f'<div class="warn-banner">⚠️ <strong>Missing {len(missing_cols)} indicator(s) in export:</strong> '
-            f"{_esc(' · '.join(missing_cols))} — add these exact column names in InvestingPro and re-export for a complete classification.</div>"
+            f"{_esc(' · '.join(missing_cols))} — add these exact column names in InvestingPro and re-export.</div>"
         )
     if suspicious_pct_cols:
         warn_banners.append(
             f'<div class="warn-banner">⚠️ <strong>Percentage format warning:</strong> '
-            f"{_esc(', '.join(suspicious_pct_cols))} do not appear to be in decimal format; verify thresholds before relying on results.</div>"
+            f"{_esc(', '.join(suspicious_pct_cols))} do not appear to be in decimal format.</div>"
         )
 
     if source_kind == "pro":
@@ -1065,19 +1436,39 @@ def generate_html_report(
     else:
         extra_kpis += f'<div class="kpi"><div class="kpi-label">SEC EDGAR XBRL</div><div class="kpi-val">{edgar_hits}</div></div>'
 
+    all_kept_rows = [r for r, _ in dd_items] + [r for r, _ in wl_items]
+    sector_opts = _sector_options_html(all_kept_rows)
+
+    show_dd = "Deep Dive" in keep_buckets
+    show_wl = "Watchlist" in keep_buckets
+    first_tab = "dd" if show_dd else ("wl" if show_wl else "guide")
+
+    tabs_html = []
+    if show_dd:
+        tabs_html.append(
+            f'<button class="tab-btn{" active" if first_tab == "dd" else ""}" data-tab-btn="dd" type="button">'
+            f'Deep Dive <span class="tab-cnt">{len(dd_items)}</span></button>'
+        )
+    if show_wl:
+        tabs_html.append(
+            f'<button class="tab-btn{" active" if first_tab == "wl" else ""}" data-tab-btn="wl" type="button">'
+            f'Watchlist <span class="tab-cnt">{len(wl_items)}</span></button>'
+        )
+    tabs_html.append('<button class="tab-btn" data-tab-btn="guide" type="button">How to Read &amp; Glossary</button>')
+
     dd_section = ""
-    if "Deep Dive" in keep_buckets:
+    if show_dd:
         dd_body = (
             _build_deep_dive_rows(dd_items, source_kind=source_kind)
             if dd_items
             else '<tr><td colspan="9" class="empty-msg">No companies qualified for Deep Dive in this run.</td></tr>'
         )
         dd_section = f"""
-  <section id="deep-dive" class="card-section">
+  <section data-tab-panel="dd" class="card-section"{'' if first_tab == 'dd' else ' hidden'}>
     <div class="section-hdr">
       <div>
         <h2>Deep Dive <span class="count-badge">{len(dd_items)}</span></h2>
-        <p class="subtitle">Excellent quality (3/3 lenses) + solid health + attractive valuation. Click ticker for InvestingPro; click row to expand all 25 metrics.</p>
+        <p class="subtitle">Excellent quality (3/3 lenses) + solid health + attractive valuation. Click column headers to sort; click any row to inspect profile &amp; 25 metrics.</p>
       </div>
       {_list_fv_summary(dd_items, 'Deep Dive')}
     </div>
@@ -1102,18 +1493,18 @@ def generate_html_report(
   </section>"""
 
     wl_section = ""
-    if "Watchlist" in keep_buckets:
+    if show_wl:
         wl_body = (
             _build_watchlist_rows(wl_items, source_kind=source_kind)
             if wl_items
             else '<tr><td colspan="9" class="empty-msg">No companies qualified for Watchlist in this run.</td></tr>'
         )
         wl_section = f"""
-  <section id="watchlist" class="card-section">
+  <section data-tab-panel="wl" class="card-section"{'' if first_tab == 'wl' else ' hidden'}>
     <div class="section-hdr">
       <div>
         <h2>Watchlist <span class="count-badge">{len(wl_items)}</span></h2>
-        <p class="subtitle">Excellent quality + solid health, waiting for a better entry price (sorted by Market Cap). Click ticker for InvestingPro; click row to expand.</p>
+        <p class="subtitle">Excellent quality + solid health, waiting for a better entry price (sorted by Market Cap). Click column headers to sort; click any row to expand.</p>
       </div>
       {_list_fv_summary(wl_items, 'Watchlist')}
     </div>
@@ -1154,54 +1545,64 @@ def generate_html_report(
       <p class="meta">{_esc(funnel_note)}</p>
     </div>
     <div class="hdr-actions">
-      <button class="btn active" data-tab-btn="report" type="button">Summary</button>
-      <button class="btn" data-tab-btn="guide" type="button">How to Read &amp; Checklist</button>
       <button class="btn" id="theme-toggle" type="button">Light / Dark</button>
     </div>
   </header>
 
   {''.join(warn_banners)}
 
-  <div id="tab-report">
-    <div class="funnel-row">
-      <div class="funnel-stage"><div class="fn-n">{analizadas:,}</div><div class="fn-l">Companies Analyzed</div></div>
-      <div class="funnel-arrow">→</div>
-      <div class="funnel-stage"><div class="fn-n">{exc_cnt:,}</div><div class="fn-l">Excellent Quality &amp; Solid Health</div></div>
-      <div class="funnel-arrow">→</div>
-      <div class="funnel-stage hl"><div class="fn-n">{len(dd_items):,}</div><div class="fn-l">Deep Dive · Research Thoroughly</div></div>
-    </div>
-
-    <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-label">Deep Dive</div><div class="kpi-val" style="color:var(--green-fg)">{counts['Deep Dive']}</div></div>
-      <div class="kpi"><div class="kpi-label">Watchlist</div><div class="kpi-val" style="color:var(--blue-fg)">{counts['Watchlist']}</div></div>
-      <div class="kpi"><div class="kpi-label">Neutral</div><div class="kpi-val">{counts['Neutral']}</div></div>
-      <div class="kpi"><div class="kpi-label">Discarded</div><div class="kpi-val" style="color:var(--red-fg)">{counts['Descartada']}</div><div class="kpi-sub">{traps_cnt} possible value traps</div></div>
-      {extra_kpis}
-    </div>
-
-    <div class="toolbar">
-      <input id="search-box" class="search-input" type="search" placeholder="Filter by ticker, company name, or alert..." />
-      <label class="toggle-wrap" title="Switch Fair Value column between $ price and % upside">
-        <input type="checkbox" id="fv-pct-toggle" />
-        <span>Fair Value (%)</span>
-      </label>
-      <a class="btn" href="#deep-dive">Deep Dive ({len(dd_items)})</a>
-      <a class="btn" href="#watchlist">Watchlist ({len(wl_items)})</a>
-      <button class="btn" id="expand-all" type="button">Expand All</button>
-      <button class="btn" id="collapse-all" type="button">Collapse All</button>
-    </div>
-
-    {dd_section}
-    {wl_section}
+  <div class="funnel-row">
+    <div class="funnel-stage"><div class="fn-n">{analizadas:,}</div><div class="fn-l">Companies Analyzed</div></div>
+    <div class="funnel-arrow">→</div>
+    <div class="funnel-stage"><div class="fn-n">{exc_cnt:,}</div><div class="fn-l">Excellent Quality &amp; Solid Health</div></div>
+    <div class="funnel-arrow">→</div>
+    <div class="funnel-stage hl"><div class="fn-n">{len(dd_items):,}</div><div class="fn-l">Deep Dive · Research Thoroughly</div></div>
   </div>
 
-  {_GUIDE_SECTION_HTML}
+  <div class="kpi-grid">
+    <div class="kpi"><div class="kpi-label">Deep Dive</div><div class="kpi-val" style="color:var(--green-fg)">{counts['Deep Dive']}</div></div>
+    <div class="kpi"><div class="kpi-label">Watchlist</div><div class="kpi-val" style="color:var(--blue-fg)">{counts['Watchlist']}</div></div>
+    <div class="kpi"><div class="kpi-label">Neutral</div><div class="kpi-val">{counts['Neutral']}</div></div>
+    <div class="kpi"><div class="kpi-label">Discarded</div><div class="kpi-val" style="color:var(--red-fg)">{counts['Descartada']}</div><div class="kpi-sub">{traps_cnt} possible value traps</div></div>
+    {extra_kpis}
+  </div>
+
+  <div class="tabs-bar">{''.join(tabs_html)}</div>
+
+  <div class="toolbar" id="main-toolbar">
+    <input id="search-box" class="search-input" type="search" placeholder="Search ticker, company, sector, or alert..." />
+    <select id="sector-filter" class="select-input" aria-label="Filter by sector">{sector_opts}</select>
+    <select id="sort-select" class="select-input" aria-label="Sort rows">
+      <option value="idx:asc:num">Sort: Default</option>
+      <option value="upside:desc:num">Sort: Upside (High → Low)</option>
+      <option value="fv:desc:num">Sort: Fair Value ($ High → Low)</option>
+      <option value="price:asc:num">Sort: Price ($ Low → High)</option>
+      <option value="price:desc:num">Sort: Price ($ High → Low)</option>
+      <option value="score:desc:num">Sort: Score (High → Low)</option>
+      <option value="name:asc:str">Sort: Company (A → Z)</option>
+    </select>
+    <label class="toggle-wrap" title="Switch Fair Value column between $ price and % upside">
+      <input type="checkbox" id="fv-pct-toggle" />
+      <span>Fair Value (%)</span>
+    </label>
+    <button class="btn active" data-filter-btn="all" type="button">All</button>
+    <button class="btn" data-filter-btn="undervalued" type="button">Undervalued ≥20%</button>
+    <button class="btn" data-filter-btn="clean" type="button">Clean Health</button>
+    <button class="btn" data-filter-btn="noalerts" type="button">No Alerts</button>
+    <button class="btn" id="expand-all" type="button">Expand</button>
+    <button class="btn" id="collapse-all" type="button">Collapse</button>
+    <span id="match-counter" class="match-counter"></span>
+  </div>
+
+  {dd_section}
+  {wl_section}
+  {_guide_section_html()}
 
   <footer id="methodology">
     <strong>Methodology Notes</strong>
     <ul>
       <li>{fv_note}</li>
-      <li><strong>Fair Value Gauge:</strong> Green = Undervalued (≥ +20% upside) · Amber = Fair (-20% to +20%) · Red = Overvalued (≤ -20%). Use the <code>Fair Value (%)</code> switch to toggle primary display between dollar value and % upside.</li>
+      <li><strong>Fair Value Gauge:</strong> Green = Undervalued (≥ +20% upside) · Amber = Fair (-20% to +20%) · Red = Overvalued (≤ -20%). Click any column header (<code>⇅</code>) or use the <strong>Sort</strong> dropdown to re-order.</li>
       <li><strong>3-Tribunal Scoring:</strong> Quality (Greenblatt + MSCI + AQR) → Health (Piotroski ≥ 7, Altman ≥ 3, Beneish ≤ -1.78) → Valuation (EV/EBIT ≤ 10, Upside ≥ 20%, FCF Yield ≥ 4%, Analyst Consensus).</li>
     </ul>
     <p><strong>Educational Disclaimer:</strong> Quantitative research and screening tool only—not financial advice or a buy/sell recommendation. <em>Deep Dive</em> means research thoroughly, not buy.</p>
@@ -1239,6 +1640,30 @@ _COMPARE_METRICS: list[tuple[str, str, str]] = [
     ("Overall Health Label", "Health Label", "str"),
 ]
 
+_AAI_THRESHOLDS: dict[str, tuple[float, ...]] = {
+    "Return on Invested Capital": (0.10, 0.20),
+    "Avg Return on Invested Capital (5y)": (0.10, 0.20),
+    "Return on Equity": (0.10, 0.15),
+    "Gross Profit Margin": (0.40,),
+    "Revenue CAGR (5y)": (0.0,),
+    "Avg EPS Growth (5y)": (0.0,),
+    "FCF / Net Income": (0.80,),
+    "Buyback Yield": (-0.02, 0.0),
+    "Total Debt / Total Capital": (0.60,),
+    "EV / EBIT": (0.0, 10.0, 20.0),
+    "Free Cash Flow Yield": (0.02, 0.04),
+    "Piotroski Score": (3.5, 6.5),
+    "Altman Z-Score": (1.81, 3.0),
+    "Beneish M-Score": (-1.78,),
+}
+
+
+def _crossed_threshold(col: str, pro_v: float, free_v: float) -> bool:
+    for t in _AAI_THRESHOLDS.get(col, ()):
+        if (pro_v >= t) != (free_v >= t):
+            return True
+    return False
+
 
 def _fmt_metric_val(val: Any, kind: str) -> str:
     if val is None:
@@ -1256,25 +1681,28 @@ def _fmt_metric_val(val: Any, kind: str) -> str:
     return str(val)
 
 
-def _metric_diff_info(pro_v: Any, free_v: Any, kind: str) -> tuple[str, bool]:
-    if pro_v is None or free_v is None:
+def _metric_diff_info(col: str, pro_v: Any, free_v: Any, kind: str) -> tuple[str, bool]:
+    if pro_v is None and free_v is None:
         return "—", False
+    if pro_v is None or free_v is None:
+        return "Missing", True
     if kind == "str":
         same = str(pro_v).strip().lower() == str(free_v).strip().lower()
         return ("Match" if same else "Diff"), (not same)
     diff = free_v - pro_v
+    crossed = _crossed_threshold(col, float(pro_v), float(free_v))
     if kind == "pct":
         pp = diff * 100.0
-        return f"{pp:+.1f} pp", abs(pp) >= 5.0
+        return f"{pp:+.1f} pp", (abs(pp) >= 5.0 or crossed)
     if kind == "price":
         pct = (diff / abs(pro_v) * 100.0) if abs(pro_v) > 1e-6 else 0.0
-        return f"{pct:+.1f}%", abs(pct) >= 20.0
+        return f"{pct:+.1f}%", (abs(pct) >= 20.0 or crossed)
     if kind == "int":
         d = int(round(diff))
-        return f"{d:+d}", abs(d) >= 2
+        return f"{d:+d}", (abs(d) >= 2 or crossed)
     if kind == "mult":
-        return f"{diff:+.1f}x", (abs(diff) >= 4.0)
-    return f"{diff:+.2f}", (abs(diff) >= 0.5)
+        return f"{diff:+.1f}x", (abs(diff) >= 4.0 or crossed)
+    return f"{diff:+.2f}", (abs(diff) >= 0.5 or crossed)
 
 
 def generate_compare_html_report(
@@ -1285,7 +1713,7 @@ def generate_compare_html_report(
     free_label: str,
     pro_label: str,
 ) -> tuple[Path, dict[str, Any]]:
-    """Writes a self-contained side-by-side Free vs. InvestingPro interactive HTML report."""
+    """Writes a self-contained, tabbed side-by-side Free vs. InvestingPro interactive HTML report."""
     out = Path(outpath)
     out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1329,17 +1757,28 @@ def generate_compare_html_report(
         )
     )
 
+    both_dd_cnt = sum(
+        1 for tk in common_tks
+        if pro_map[tk][1]["balde"] == "Deep Dive" and free_map[tk][1]["balde"] == "Deep Dive"
+    )
     dd_either_cnt = sum(
         1 for tk in common_tks
         if pro_map[tk][1]["balde"] == "Deep Dive" or free_map[tk][1]["balde"] == "Deep Dive"
     )
     diff_cnt = sum(1 for tk in common_tks if pro_map[tk][1]["balde"] != free_map[tk][1]["balde"])
+    fv_gap_cnt = 0
 
     rows_html: list[str] = []
+    sector_rows_pool: list[dict[str, Any]] = []
     for idx, tk in enumerate(common_tks, start=1):
         fr_r, fr_e = free_map[tk]
         pr_r, pr_e = pro_map[tk]
         nm = str(pr_r.get("Name") or fr_r.get("Name") or tk).strip()
+        sector = str(fr_r.get("_sector") or pr_r.get("_sector") or "").strip()
+        industry = str(fr_r.get("_industry") or pr_r.get("_industry") or "").strip()
+        profile_row = fr_r if fr_r.get("_summary") or fr_r.get("_sector") else pr_r
+        sector_rows_pool.append(profile_row)
+
         p_bkt = BUCKET_EN.get(pr_e["balde"], pr_e["balde"])
         f_bkt = BUCKET_EN.get(fr_e["balde"], fr_e["balde"])
         is_match = pr_e["balde"] == fr_e["balde"]
@@ -1349,6 +1788,8 @@ def generate_compare_html_report(
         f_fv = fr_r.get("Fair Value")
         fv_diff_pct = ((f_fv - p_fv) / p_fv) if (p_fv and f_fv and p_fv > 0) else None
         is_big_fv = fv_diff_pct is not None and abs(fv_diff_pct) >= 0.25
+        if is_big_fv:
+            fv_gap_cnt += 1
         fv_diff_cls = "num-warn" if is_big_fv else ""
 
         diff_reasons = []
@@ -1374,21 +1815,25 @@ def generate_compare_html_report(
             status_sort = "0"
 
         tags = ["match" if is_match else "diff"]
+        if pr_e["balde"] == "Deep Dive" and fr_e["balde"] == "Deep Dive":
+            tags.append("bothdd")
         if pr_e["balde"] == "Deep Dive" or fr_e["balde"] == "Deep Dive":
             tags.append("dd")
-        if pr_e["balde"] == "Watchlist" or fr_e["balde"] == "Watchlist":
-            tags.append("wl")
+        if is_big_fv:
+            tags.append("fvgap")
 
         metric_rows = []
         for col, label, kind in _COMPARE_METRICS:
             pv = pr_r.get(col)
             fv = fr_r.get(col)
-            diff_txt, is_big = _metric_diff_info(pv, fv, kind)
+            diff_txt, is_big = _metric_diff_info(col, pv, fv, kind)
             r_cls = ' class="diff-row"' if is_big else ""
+            p_cls = _metric_range_class(col, pv, row=pr_r, upside=pr_e.get("upside"))
+            f_cls = _metric_range_class(col, fv, row=fr_r, upside=fr_e.get("upside"))
             metric_rows.append(
-                f"<tr{r_cls}><td>{_esc(label)}</td>"
-                f'<td class="num">{_esc(_fmt_metric_val(pv, kind))}</td>'
-                f'<td class="num">{_esc(_fmt_metric_val(fv, kind))}</td>'
+                f"<tr{r_cls}><td>{_metric_label_html(label)}</td>"
+                f'<td class="num {p_cls}">{_esc(_fmt_metric_val(pv, kind))}</td>'
+                f'<td class="num {f_cls}">{_esc(_fmt_metric_val(fv, kind))}</td>'
                 f'<td class="num">{_esc(diff_txt)}</td></tr>'
             )
 
@@ -1399,8 +1844,9 @@ def generate_compare_html_report(
         f_lenses = " / ".join(LENS_EN.get(x, x) for x in fr_e["L"])
 
         ip_url = _investingpro_url(pr_r) or _investingpro_url(fr_r)
+        tv_url = _tradingview_url(pr_r if _investingpro_url(pr_r) else fr_r)
         yf_url = f"https://finance.yahoo.com/quote/{tk.replace('.', '-')}"
-        edgar_url = _edgar_url(fr_r)
+        edgar_url = _edgar_url(fr_r) or _edgar_url(pr_r)
         links = []
         if ip_url:
             ft_disp = pr_r.get("Full Ticker") or fr_r.get("Full Ticker")
@@ -1409,12 +1855,16 @@ def generate_compare_html_report(
                 f"InvestingPro ({_esc(ft_disp)}) ↗</a>"
             )
         links.append(
+            f'<a class="ext-btn" href="{_esc(tv_url)}" target="_blank" rel="noopener noreferrer">TradingView Chart ↗</a>'
+        )
+        links.append(
             f'<a class="ext-btn" href="{_esc(yf_url)}" target="_blank" rel="noopener noreferrer">Yahoo Finance ↗</a>'
         )
         if edgar_url:
+            cik_disp = fr_r.get("_cik") or pr_r.get("_cik")
             links.append(
                 f'<a class="ext-btn" href="{_esc(edgar_url)}" target="_blank" rel="noopener noreferrer">'
-                f'SEC EDGAR (CIK {_esc(fr_r["_cik"])}) ↗</a>'
+                f"SEC EDGAR (CIK {_esc(cik_disp)}) ↗</a>"
             )
 
         p_fv_html = _fv_gauge_html(p_fv, pr_e.get("upside"))
@@ -1433,26 +1883,33 @@ def generate_compare_html_report(
             if al_parts
             else ""
         )
+        profile_html = _company_profile_html(profile_row)
+        abs_fv_gap = abs(fv_diff_pct) if fv_diff_pct is not None else None
+        max_score = max(pr_e["punt"], fr_e["punt"])
 
-        search_txt = f"{tk} {nm} {p_bkt} {f_bkt} {' '.join(p_alerts)} {' '.join(f_alerts)}".lower()
+        search_txt = f"{tk} {nm} {sector} {industry} {p_bkt} {f_bkt} {' '.join(p_alerts)} {' '.join(f_alerts)}".lower()
         rows_html.append(
             f"""
-    <tr class="{row_cls}" data-search="{_esc(search_txt)}" data-filter="{_esc(' '.join(tags))}" tabindex="0" role="button" aria-expanded="false">
+    <tr class="{row_cls}" data-search="{_esc(search_txt)}" data-sector="{_esc(sector)}" data-filter="{_esc(' '.join(tags))}"
+        data-idx="{idx}" data-price="{_sort_val(price)}" data-pfv="{_sort_val(p_fv)}" data-ffv="{_sort_val(f_fv)}"
+        data-fvgap="{_sort_val(abs_fv_gap)}" data-score="{max_score}" data-name="{_esc(nm.lower())}"
+        tabindex="0" role="button" aria-expanded="false">
       <td class="num col-idx" data-sort="{idx}"><span class="chev">▸</span> {idx}</td>
-      <td class="col-tk" data-sort="{_esc(tk)}">{_ticker_link_html(link_row, source_kind='pro')}</td>
-      <td class="col-name" data-sort="{_esc(nm.lower())}">{_esc(nm)}</td>
+      <td class="col-tk" data-sort="{_esc(tk)}">{_ticker_link_html(link_row)}</td>
+      <td class="col-name" data-sort="{_esc(nm.lower())}">{_company_cell_html(nm, sector)}</td>
+      <td class="num" data-sort="{max_score}"><strong>{pr_e['punt']} / {fr_e['punt']}</strong></td>
       <td data-sort="{_esc(p_bkt)}"><span class="pill {_bucket_pill_class(pr_e['balde'])}">{_esc(p_bkt)}</span></td>
       <td data-sort="{_esc(f_bkt)}"><span class="pill {_bucket_pill_class(fr_e['balde'])}">{_esc(f_bkt)}</span></td>
       <td data-sort="{status_sort}">{status_pill}</td>
       <td class="num" data-sort="{_sort_val(price)}">{_esc(_fmt_price(price))}</td>
-      <td class="col-fv" data-sort="{_sort_val(pr_e.get('upside'))}">{p_fv_html}</td>
-      <td class="col-fv" data-sort="{_sort_val(fr_e.get('upside'))}">{f_fv_html}</td>
-      <td class="num {fv_diff_cls}" data-sort="{_sort_val(abs(fv_diff_pct) if fv_diff_pct is not None else None)}">{_esc(_fmt_pct(fv_diff_pct, signed=True))}</td>
-      <td class="num" data-sort="{max(pr_e['punt'], fr_e['punt'])}">{pr_e['punt']} / {fr_e['punt']}</td>
+      <td class="col-fv" data-sort="{_sort_val(p_fv)}">{p_fv_html}</td>
+      <td class="col-fv" data-sort="{_sort_val(f_fv)}">{f_fv_html}</td>
+      <td class="num {fv_diff_cls}" data-sort="{_sort_val(abs_fv_gap)}">{_esc(_fmt_pct(fv_diff_pct, signed=True))}</td>
     </tr>
     <tr class="detail-row" hidden>
       <td colspan="11">
         <div class="detail-card">
+          {profile_html}
           {cmp_alert_html}
           <div class="tribunal-grid">
             <div class="tribunal-box">
@@ -1470,7 +1927,7 @@ def generate_compare_html_report(
               <div class="detail-links">{' '.join(links)}</div>
             </div>
             <div class="tribunal-box" style="grid-column: span 2;">
-              <div class="tribunal-hdr"><span>Metric-by-Metric Comparison</span><span class="meta">Highlighted rows show large differences</span></div>
+              <div class="tribunal-hdr"><span>Metric-by-Metric Comparison</span><span class="meta">Highlighted rows cross an AAI threshold or diverge sharply</span></div>
               <table class="cmp-table">
                 <thead><tr><th>Metric</th><th class="num">InvestingPro</th><th class="num">Free Screener</th><th class="num">Diff (Free − Pro)</th></tr></thead>
                 <tbody>{''.join(metric_rows)}</tbody>
@@ -1490,65 +1947,22 @@ def generate_compare_html_report(
         pro_map[tk] for tk in sorted(set(pro_map) - set(free_map))
         if (not pro_map[tk][1]["fund"]) and pro_map[tk][1]["balde"] in ("Deep Dive", "Watchlist")
     ]
+    free_only.sort(key=lambda p: (0 if p[1]["balde"] == "Deep Dive" else 1, -p[1]["punt"], p[0].get("Ticker", "")))
+    pro_only.sort(key=lambda p: (0 if p[1]["balde"] == "Deep Dive" else 1, -p[1]["punt"], p[0].get("Ticker", "")))
+    sector_rows_pool.extend([r for r, _ in free_only])
+    sector_rows_pool.extend([r for r, _ in pro_only])
+    sector_opts = _sector_options_html(sector_rows_pool)
 
-    only_sections = ""
-    if free_only:
-        free_only.sort(key=lambda p: (0 if p[1]["balde"] == "Deep Dive" else 1, -p[1]["punt"], p[0].get("Ticker", "")))
-        only_sections += f"""
-  <section id="free-only" class="card-section">
-    <div class="section-hdr">
-      <div>
-        <h2>Free-Only Deep Dive &amp; Watchlist <span class="count-badge">{len(free_only)}</span></h2>
-        <p class="subtitle">Qualified in the Free Screener but not present in the InvestingPro export.</p>
-      </div>
-      {_list_fv_summary(free_only, 'Free-Only')}
-    </div>
-    <div class="table-wrap">
-      <table class="data-table">
-        <thead><tr>
-          <th class="num sortable" data-col="0" data-type="num">#</th>
-          <th class="sortable" data-col="1" data-type="str">Ticker</th>
-          <th class="sortable" data-col="2" data-type="str">Company</th>
-          <th class="num sortable" data-col="3" data-type="num">Score</th>
-          <th class="num sortable" data-col="4" data-type="num">Price</th>
-          <th class="num sortable" data-col="5" data-type="num">Fair Value</th>
-          <th class="sortable" data-col="6" data-type="str">Valuation</th>
-          <th class="sortable" data-col="7" data-type="str">Health</th>
-          <th class="sortable" data-col="8" data-type="str">Alerts</th>
-        </tr></thead>
-        <tbody>{_build_deep_dive_rows(free_only, source_kind='free')}</tbody>
-      </table>
-    </div>
-  </section>"""
-
-    if pro_only:
-        pro_only.sort(key=lambda p: (0 if p[1]["balde"] == "Deep Dive" else 1, -p[1]["punt"], p[0].get("Ticker", "")))
-        only_sections += f"""
-  <section id="pro-only" class="card-section">
-    <div class="section-hdr">
-      <div>
-        <h2>InvestingPro-Only Deep Dive &amp; Watchlist <span class="count-badge">{len(pro_only)}</span></h2>
-        <p class="subtitle">Qualified in InvestingPro but not present in the latest Free Screener run (e.g., filtered out by pre-filter or non-US exchange).</p>
-      </div>
-      {_list_fv_summary(pro_only, 'Pro-Only')}
-    </div>
-    <div class="table-wrap">
-      <table class="data-table">
-        <thead><tr>
-          <th class="num sortable" data-col="0" data-type="num">#</th>
-          <th class="sortable" data-col="1" data-type="str">Ticker</th>
-          <th class="sortable" data-col="2" data-type="str">Company</th>
-          <th class="num sortable" data-col="3" data-type="num">Score</th>
-          <th class="num sortable" data-col="4" data-type="num">Price</th>
-          <th class="num sortable" data-col="5" data-type="num">Fair Value</th>
-          <th class="sortable" data-col="6" data-type="str">Valuation</th>
-          <th class="sortable" data-col="7" data-type="str">Health</th>
-          <th class="sortable" data-col="8" data-type="str">Alerts</th>
-        </tr></thead>
-        <tbody>{_build_deep_dive_rows(pro_only, source_kind='pro')}</tbody>
-      </table>
-    </div>
-  </section>"""
+    free_only_body = (
+        _build_deep_dive_rows(free_only, source_kind="free")
+        if free_only
+        else '<tr><td colspan="9" class="empty-msg">All Free Deep Dive &amp; Watchlist companies also appeared in the InvestingPro export (see Side-by-Side tab).</td></tr>'
+    )
+    pro_only_body = (
+        _build_deep_dive_rows(pro_only, source_kind="pro")
+        if pro_only
+        else '<tr><td colspan="9" class="empty-msg">100% of InvestingPro Deep Dive &amp; Watchlist companies were also evaluated by the Free Screener (see Side-by-Side tab).</td></tr>'
+    )
 
     ts_display = timestamp.replace("_", " ")
     med_err_s = f"{med_fv_err:.1f}%" if med_fv_err is not None else "N/A"
@@ -1586,73 +2000,139 @@ def generate_compare_html_report(
       <p class="meta"><strong>Free:</strong> {_esc(free_label)} · <strong>Pro:</strong> {_esc(pro_label)}</p>
     </div>
     <div class="hdr-actions">
-      <button class="btn active" data-tab-btn="report" type="button">Comparison</button>
-      <button class="btn" data-tab-btn="guide" type="button">How to Read &amp; Checklist</button>
       <button class="btn" id="theme-toggle" type="button">Light / Dark</button>
     </div>
   </header>
 
-  <div id="tab-report">
-    <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-label">Overlapping</div><div class="kpi-val">{n}</div></div>
-      <div class="kpi"><div class="kpi-label">Bucket Match</div><div class="kpi-val" style="color:var(--green-fg)">{bucket_pct:.1f}%</div></div>
-      <div class="kpi"><div class="kpi-label">Quality Match</div><div class="kpi-val">{qual_pct:.1f}%</div></div>
-      <div class="kpi"><div class="kpi-label">Health Match</div><div class="kpi-val">{hlth_pct:.1f}%</div></div>
-      <div class="kpi"><div class="kpi-label">Price Match</div><div class="kpi-val">{price_pct:.1f}%</div></div>
-      <div class="kpi"><div class="kpi-label">Median FV %Err</div><div class="kpi-val" style="color:var(--blue-fg)">{med_err_s}</div></div>
-    </div>
-
-    <div class="toolbar">
-      <input id="search-box" class="search-input" type="search" placeholder="Filter by ticker, company, bucket, or alert..." />
-      <label class="toggle-wrap" title="Switch Fair Value columns between $ price and % upside">
-        <input type="checkbox" id="fv-pct-toggle" />
-        <span>Fair Value (%)</span>
-      </label>
-      <button class="btn active" data-filter-btn="all" type="button">All ({n})</button>
-      <button class="btn" data-filter-btn="dd" type="button">Deep Dive ({dd_either_cnt})</button>
-      <button class="btn" data-filter-btn="diff" type="button">Disagreements ({diff_cnt})</button>
-      <button class="btn" data-filter-btn="match" type="button">Matches ({exact_bucket})</button>
-      <button class="btn" id="expand-all" type="button">Expand All</button>
-      <button class="btn" id="collapse-all" type="button">Collapse All</button>
-    </div>
-
-    <section id="comparison" class="card-section">
-      <div class="section-hdr">
-        <div>
-          <h2>Side-by-Side Comparison <span class="count-badge">{n}</span></h2>
-          <p class="subtitle">Click ticker to open InvestingPro; click any row to inspect all 25 indicators, 3-tribunal verdicts, and the 4-model Fair Value breakdown side by side.</p>
-        </div>
-        {cmp_fv_summary}
-      </div>
-      <div class="table-wrap">
-        <table class="data-table" id="table-compare">
-          <thead>
-            <tr>
-              <th class="num sortable" data-col="0" data-type="num">#</th>
-              <th class="sortable" data-col="1" data-type="str">Ticker</th>
-              <th class="sortable" data-col="2" data-type="str">Company</th>
-              <th class="sortable" data-col="3" data-type="str">Pro Bucket</th>
-              <th class="sortable" data-col="4" data-type="str">Free Bucket</th>
-              <th class="sortable" data-col="5" data-type="num">Status</th>
-              <th class="num sortable" data-col="6" data-type="num">Price</th>
-              <th class="num sortable" data-col="7" data-type="num">Pro Fair Value</th>
-              <th class="num sortable" data-col="8" data-type="num">Free Fair Value</th>
-              <th class="num sortable" data-col="9" data-type="num">FV Diff</th>
-              <th class="num sortable" data-col="10" data-type="num">Score (P/F)</th>
-            </tr>
-          </thead>
-          <tbody>{body_html}</tbody>
-        </table>
-      </div>
-    </section>
-
-    {only_sections}
+  <div class="kpi-grid">
+    <div class="kpi"><div class="kpi-label">Overlapping</div><div class="kpi-val">{n}</div></div>
+    <div class="kpi"><div class="kpi-label">Bucket Match</div><div class="kpi-val" style="color:var(--green-fg)">{bucket_pct:.1f}%</div></div>
+    <div class="kpi"><div class="kpi-label">Quality Match</div><div class="kpi-val">{qual_pct:.1f}%</div></div>
+    <div class="kpi"><div class="kpi-label">Health Match</div><div class="kpi-val">{hlth_pct:.1f}%</div></div>
+    <div class="kpi"><div class="kpi-label">Price Match</div><div class="kpi-val">{price_pct:.1f}%</div></div>
+    <div class="kpi"><div class="kpi-label">Median FV %Err</div><div class="kpi-val" style="color:var(--blue-fg)">{med_err_s}</div></div>
   </div>
 
-  {_GUIDE_SECTION_HTML}
+  <div class="tabs-bar">
+    <button class="tab-btn active" data-tab-btn="cmp" type="button">Side-by-Side <span class="tab-cnt">{n}</span></button>
+    <button class="tab-btn" data-tab-btn="freeonly" type="button">Free-Only DD/WL <span class="tab-cnt">{len(free_only)}</span></button>
+    <button class="tab-btn" data-tab-btn="proonly" type="button">Pro-Only DD/WL <span class="tab-cnt">{len(pro_only)}</span></button>
+    <button class="tab-btn" data-tab-btn="guide" type="button">How to Read &amp; Glossary</button>
+  </div>
+
+  <div class="toolbar" id="main-toolbar">
+    <input id="search-box" class="search-input" type="search" placeholder="Search ticker, company, sector, bucket, or alert..." />
+    <select id="sector-filter" class="select-input" aria-label="Filter by sector">{sector_opts}</select>
+    <select id="sort-select" class="select-input" aria-label="Sort rows">
+      <option value="idx:asc:num">Sort: Default (Bucket / Diff)</option>
+      <option value="price:asc:num">Sort: Price ($ Low → High)</option>
+      <option value="price:desc:num">Sort: Price ($ High → Low)</option>
+      <option value="pfv:desc:num">Sort: Pro Fair Value ($ High → Low)</option>
+      <option value="ffv:desc:num">Sort: Free Fair Value ($ High → Low)</option>
+      <option value="fvgap:desc:num">Sort: Biggest FV Gap (%)</option>
+      <option value="score:desc:num">Sort: Score (High → Low)</option>
+      <option value="name:asc:str">Sort: Company (A → Z)</option>
+    </select>
+    <label class="toggle-wrap" title="Switch Fair Value columns between $ price and % upside">
+      <input type="checkbox" id="fv-pct-toggle" />
+      <span>Fair Value (%)</span>
+    </label>
+    <button class="btn active" data-filter-btn="all" type="button">All ({n})</button>
+    <button class="btn" data-filter-btn="bothdd" type="button">Both Deep Dive ({both_dd_cnt})</button>
+    <button class="btn" data-filter-btn="dd" type="button">Either Deep Dive ({dd_either_cnt})</button>
+    <button class="btn" data-filter-btn="diff" type="button">Bucket Diffs ({diff_cnt})</button>
+    <button class="btn" data-filter-btn="fvgap" type="button">FV Gap ≥25% ({fv_gap_cnt})</button>
+    <button class="btn" id="expand-all" type="button">Expand</button>
+    <button class="btn" id="collapse-all" type="button">Collapse</button>
+    <span id="match-counter" class="match-counter"></span>
+  </div>
+
+  <section data-tab-panel="cmp" class="card-section">
+    <div class="section-hdr">
+      <div>
+        <h2>Side-by-Side Comparison <span class="count-badge">{n}</span></h2>
+        <p class="subtitle">Click any column header (<code>⇅</code>) or use the Sort menu. Click a row to inspect company summary, 3-tribunal verdicts, and all 25 metrics side by side.</p>
+      </div>
+      {cmp_fv_summary}
+    </div>
+    <div class="table-wrap">
+      <table class="data-table" id="table-compare">
+        <thead>
+          <tr>
+            <th class="num sortable" data-col="0" data-type="num">#</th>
+            <th class="sortable" data-col="1" data-type="str">Ticker</th>
+            <th class="sortable" data-col="2" data-type="str">Company</th>
+            <th class="num sortable" data-col="3" data-type="num">Score (P/F)</th>
+            <th class="sortable" data-col="4" data-type="str">Pro Bucket</th>
+            <th class="sortable" data-col="5" data-type="str">Free Bucket</th>
+            <th class="sortable" data-col="6" data-type="num">Status</th>
+            <th class="num sortable" data-col="7" data-type="num">Price</th>
+            <th class="num sortable" data-col="8" data-type="num">Pro Fair Value</th>
+            <th class="num sortable" data-col="9" data-type="num">Free Fair Value</th>
+            <th class="num sortable" data-col="10" data-type="num">FV Diff</th>
+          </tr>
+        </thead>
+        <tbody>{body_html}</tbody>
+      </table>
+    </div>
+  </section>
+
+  <section data-tab-panel="freeonly" class="card-section" hidden>
+    <div class="section-hdr">
+      <div>
+        <h2>Free-Only Deep Dive &amp; Watchlist <span class="count-badge">{len(free_only)}</span></h2>
+        <p class="subtitle">Qualified in the Free Screener but not present in the InvestingPro export.</p>
+      </div>
+      {_list_fv_summary(free_only, 'Free-Only')}
+    </div>
+    <div class="table-wrap">
+      <table class="data-table" id="table-freeonly">
+        <thead><tr>
+          <th class="num sortable" data-col="0" data-type="num">#</th>
+          <th class="sortable" data-col="1" data-type="str">Ticker</th>
+          <th class="sortable" data-col="2" data-type="str">Company</th>
+          <th class="num sortable" data-col="3" data-type="num">Score</th>
+          <th class="num sortable" data-col="4" data-type="num">Price</th>
+          <th class="num sortable" data-col="5" data-type="num">Fair Value</th>
+          <th class="sortable" data-col="6" data-type="str">Valuation</th>
+          <th class="sortable" data-col="7" data-type="str">Health</th>
+          <th class="sortable" data-col="8" data-type="str">Alerts</th>
+        </tr></thead>
+        <tbody>{free_only_body}</tbody>
+      </table>
+    </div>
+  </section>
+
+  <section data-tab-panel="proonly" class="card-section" hidden>
+    <div class="section-hdr">
+      <div>
+        <h2>InvestingPro-Only Deep Dive &amp; Watchlist <span class="count-badge">{len(pro_only)}</span></h2>
+        <p class="subtitle">Qualified in InvestingPro but not present in the latest Free Screener run (e.g., filtered out by pre-filter or non-US exchange).</p>
+      </div>
+      {_list_fv_summary(pro_only, 'Pro-Only')}
+    </div>
+    <div class="table-wrap">
+      <table class="data-table" id="table-proonly">
+        <thead><tr>
+          <th class="num sortable" data-col="0" data-type="num">#</th>
+          <th class="sortable" data-col="1" data-type="str">Ticker</th>
+          <th class="sortable" data-col="2" data-type="str">Company</th>
+          <th class="num sortable" data-col="3" data-type="num">Score</th>
+          <th class="num sortable" data-col="4" data-type="num">Price</th>
+          <th class="num sortable" data-col="5" data-type="num">Fair Value</th>
+          <th class="sortable" data-col="6" data-type="str">Valuation</th>
+          <th class="sortable" data-col="7" data-type="str">Health</th>
+          <th class="sortable" data-col="8" data-type="str">Alerts</th>
+        </tr></thead>
+        <tbody>{pro_only_body}</tbody>
+      </table>
+    </div>
+  </section>
+
+  {_guide_section_html()}
 
   <footer>
-    <p><strong>Fair Value Gauge:</strong> Green = Undervalued (≥ +20% upside) · Amber = Fair (-20% to +20%) · Red = Overvalued (≤ -20%). Use the <code>Fair Value (%)</code> switch to toggle between dollar value and % upside.</p>
+    <p><strong>Fair Value Gauge:</strong> Green = Undervalued (≥ +20% upside) · Amber = Fair (-20% to +20%) · Red = Overvalued (≤ -20%). Click column headers (<code>⇅</code>) or use the <strong>Sort</strong> menu to sort by Price, Fair Value, or Gap.</p>
     <p><strong>Educational Disclaimer:</strong> Quantitative research and comparison tool only—not financial advice or a buy/sell recommendation. <em>Deep Dive</em> means research thoroughly, not buy.</p>
   </footer>
 </div>

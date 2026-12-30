@@ -57,10 +57,9 @@ make setup             # Runs uv sync and creates .env from .env.example if miss
 
 All configuration parameters live in `.env` (see `.env.example`), and all commands live in [Makefile](Makefile). Run `make` to see available targets:
 
-- **`make free`** → `outputs/free-<timestamp>.html` (SEC EDGAR + `yfinance`, no subscription)
-- **`make pro`** → `outputs/<source_stem>.html` (uses `SOURCE="https://..."` or latest `.xlsx` in `data/`)
-- **`make compare`** → `outputs/compare-<timestamp>.html` (Free vs. InvestingPro side by side)
-- **`make open`** → opens the most recent HTML report in your browser
+- **`make free`** → generates & opens `outputs/free-<timestamp>.html` (`make run-free` to generate without opening)
+- **`make pro`** → generates & opens `outputs/<source_stem>.html` (`make run-pro` without opening; pass `SOURCE="https://..."` or use latest `.xlsx` in `data/`)
+- **`make compare`** → generates & opens `outputs/compare-<timestamp>.html` (Free vs. InvestingPro side by side)
 
 ## Methodology & Disclaimer
 

@@ -10,28 +10,45 @@ ifneq ($(strip $(SOURCE)),)
 export SOURCE
 endif
 
-##@ Reports (HTML outputs in ./outputs/)
+##@ Reports (generate & open in browser)
 
 .PHONY: free
-free: ## Run autonomous Free Screener (SEC EDGAR + yfinance) -> outputs/free-<ts>.html
-	$(PY) pipelines/free_screener/run_free_screener.py
-
-.PHONY: pro
-pro: ## Run InvestingPro screener (SOURCE="https://..." or latest data/*.xlsx) -> outputs/<source>.html
-	$(PY) pipelines/free_screener/run_pro_screener.py
-
-.PHONY: compare
-compare: ## Combine latest Free & Pro runs side by side -> outputs/compare-<ts>.html
-	$(PY) pipelines/free_screener/run_compare.py
-
-.PHONY: open
-open: ## Open the latest generated HTML report in your browser
-	@LATEST="$$($(PY) -c 'from pathlib import Path; files = list(Path("outputs").glob("*.html")); print(max(files, key=lambda p: p.stat().st_mtime) if files else "")')"; \
-	if [ -z "$$LATEST" ]; then echo "No HTML reports in outputs/. Run 'make free' or 'make pro' first."; exit 1; fi; \
+free: run-free ## Run Free Screener and open outputs/free-<ts>.html
+	@LATEST="$$($(PY) -c 'from pathlib import Path; files = list(Path("outputs").glob("free-*.html")); print(max(files, key=lambda p: p.stat().st_mtime) if files else "")')"; \
+	if [ -z "$$LATEST" ]; then echo "No Free report found in outputs/."; exit 1; fi; \
 	echo "Opening $$LATEST"; \
 	if command -v open >/dev/null 2>&1; then open "$$LATEST"; \
 	elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$$LATEST"; \
 	else echo "Open manually: $$LATEST"; fi
+
+.PHONY: pro
+pro: run-pro ## Run InvestingPro screener (SOURCE="https://..." or latest data/*.xlsx) and open
+	@LATEST="$$($(PY) -c 'from pathlib import Path; files = [p for p in Path("outputs").glob("*.html") if not p.name.startswith(("free-", "compare-"))]; print(max(files, key=lambda p: p.stat().st_mtime) if files else "")')"; \
+	if [ -z "$$LATEST" ]; then echo "No Pro report found in outputs/."; exit 1; fi; \
+	echo "Opening $$LATEST"; \
+	if command -v open >/dev/null 2>&1; then open "$$LATEST"; \
+	elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$$LATEST"; \
+	else echo "Open manually: $$LATEST"; fi
+
+.PHONY: compare
+compare: ## Combine latest Free & Pro runs side by side and open outputs/compare-<ts>.html
+	$(PY) pipelines/free_screener/run_compare.py
+	@LATEST="$$($(PY) -c 'from pathlib import Path; files = list(Path("outputs").glob("compare-*.html")); print(max(files, key=lambda p: p.stat().st_mtime) if files else "")')"; \
+	if [ -z "$$LATEST" ]; then echo "No Compare report found in outputs/."; exit 1; fi; \
+	echo "Opening $$LATEST"; \
+	if command -v open >/dev/null 2>&1; then open "$$LATEST"; \
+	elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$$LATEST"; \
+	else echo "Open manually: $$LATEST"; fi
+
+##@ Generate Only (no browser)
+
+.PHONY: run-free
+run-free: ## Generate Free Screener HTML -> outputs/free-<ts>.html
+	$(PY) pipelines/free_screener/run_free_screener.py
+
+.PHONY: run-pro
+run-pro: ## Generate InvestingPro HTML -> outputs/<source>.html
+	$(PY) pipelines/free_screener/run_pro_screener.py
 
 ##@ Setup & Maintenance
 
@@ -42,7 +59,7 @@ help: ## Show this help message
 	@echo "===================================================================="
 	@awk 'BEGIN { FS = ":.*## " } \
 		/^##@ / { printf "\n%s:\n", substr($$0, 5); next } \
-		/^[a-zA-Z0-9_-]+:.*## / { printf "  make %-12s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+		/^[a-zA-Z0-9_-]+:.*## / { printf "  make %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 	@echo ""
 
 .PHONY: setup
